@@ -22,6 +22,7 @@ from app.models import User
 from app.schemas import require_text_or_image
 from app.services import chat_context_service as chat_service
 from app.services import (
+    course_generation_status_service,
     forest_ai_service,
     outline_service,
     resource_service,
@@ -151,6 +152,8 @@ class ValidateAnimationPayload(BaseModel):
 
 
 class SectionResourcePayload(BaseModel):
+    chapter_id: str
+    lease_id: str
     phase: str
     value: dict | None = None
     failure: str = ""
@@ -550,6 +553,8 @@ def create_internal_router(  # noqa: C901
             _require_user(session, user_uid)
             try:
                 return call(session)
+            except course_generation_status_service.ChapterLeaseLostError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
             except resource_service.ResourceRequestError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from None
 
@@ -709,6 +714,8 @@ def create_internal_router(  # noqa: C901
                 payload.phase,
                 payload.value,
                 payload.failure,
+                payload.chapter_id,
+                payload.lease_id,
             ),
         )
 

@@ -125,11 +125,14 @@ def test_prepare_gates_locks_and_releases(outlined) -> None:
     assert _prepare(client, course_id, "default").json()["chapter_section_id"] == "1"
 
 
-def _finish(client, course_id, lease_id, chapter="1"):
+def _finish(client, course_id, lease_id, chapter="1", succeeded_section_ids=None):
     return client.post(
         f"{BASE}/courses/{course_id}/chapters/{chapter}/generation-finish",
         headers=INTERNAL,
-        json={"succeeded_section_ids": [], "lease_id": lease_id},
+        json={
+            "succeeded_section_ids": succeeded_section_ids or [],
+            "lease_id": lease_id,
+        },
     )
 
 
@@ -266,7 +269,7 @@ def test_linked_list_rule_is_only_sent_with_a_linked_list_plan(outlined) -> None
     def prompt(simulation_type: str) -> str:
         brief = {**_ANIMATION_BRIEF, "simulation_type": simulation_type}
         value = {**document, "animation_briefs": [brief]}
-        _save(client, course_id, leaves[0], "markdown", value).raise_for_status()
+        _save_leased(client, course_id, leaves[0], "markdown", value).raise_for_status()
         body = client.post(
             _section_url(course_id, leaves[0], "animation/prompt"),
             headers=INTERNAL,
@@ -348,12 +351,49 @@ def test_markdown_validation_sends_an_incomplete_plan_back_instead_of_a_template
     assert "timeline" in bad["issue"] and "visual_model.entities" in bad["issue"]
 
 
-def _save(client, course_id, section_id, phase, value=None, failure=""):
+def _save(
+    client,
+    course_id,
+    section_id,
+    phase,
+    value=None,
+    failure="",
+    *,
+    chapter_id="1",
+    lease_id,
+):
     return client.put(
         _section_url(course_id, section_id, "resources"),
         headers=INTERNAL,
-        json={"phase": phase, "value": value, "failure": failure},
+        json={
+            "chapter_id": chapter_id,
+            "lease_id": lease_id,
+            "phase": phase,
+            "value": value,
+            "failure": failure,
+        },
     )
+
+
+def _save_leased(
+    client, course_id, section_id, phase, value=None, failure="", *, chapter_id="1"
+):
+    lease = lock_service.start_course_generation(DEMO_USER_UID, course_id, chapter_id)
+    try:
+        return _save(
+            client,
+            course_id,
+            section_id,
+            phase,
+            value,
+            failure,
+            chapter_id=chapter_id,
+            lease_id=lease.lease_id,
+        )
+    finally:
+        lock_service.finish_course_generation(
+            DEMO_USER_UID, course_id, chapter_id, lease.lease_id
+        )
 
 
 def test_section_resources_merge_per_section_and_compose(outlined, ctx) -> None:  # noqa: F811
@@ -366,8 +406,19 @@ def test_section_resources_merge_per_section_and_compose(outlined, ctx) -> None:
             headers=INTERNAL,
             json={"raw_output": GOOD_MARKDOWN},
         ).json()["value"]
-    assert _save(client, course_id, first, "markdown", docs[first]).status_code == 200
-    assert _save(client, course_id, second, "markdown", docs[second]).status_code == 200
+    lease = _prepare(client, course_id).json()["lease_id"]
+    assert (
+        _save(
+            client, course_id, first, "markdown", docs[first], lease_id=lease
+        ).status_code
+        == 200
+    )
+    assert (
+        _save(
+            client, course_id, second, "markdown", docs[second], lease_id=lease
+        ).status_code
+        == 200
+    )
 
     # video: nothing found -> graceful degradation, saved as "unavailable" (AC-4).
     found = client.post(
@@ -377,7 +428,12 @@ def test_section_resources_merge_per_section_and_compose(outlined, ctx) -> None:
     ).json()
     assert "搜索没有结果" in found["value"]["failure_reason"]
     assert found["status"] == "unavailable"
-    assert _save(client, course_id, first, "video", found["value"]).status_code == 200
+    assert (
+        _save(
+            client, course_id, first, "video", found["value"], lease_id=lease
+        ).status_code
+        == 200
+    )
 
     prompt = client.post(
         _section_url(course_id, first, "animation/prompt"), headers=INTERNAL, json={}
@@ -391,12 +447,15 @@ def test_section_resources_merge_per_section_and_compose(outlined, ctx) -> None:
     assert fallback["ok"] is True, fallback
     assert fallback["value"]["animations"][0]["html"]
     assert (
-        _save(client, course_id, first, "animation", fallback["value"]).status_code
+        _save(
+            client, course_id, first, "animation", fallback["value"], lease_id=lease
+        ).status_code
         == 200
     )
 
-    composed = _save(client, course_id, first, "compose")
+    composed = _save(client, course_id, first, "compose", lease_id=lease)
     assert composed.status_code == 200, composed.text
+    _finish(client, course_id, lease).raise_for_status()
 
     # Only one of two sections is composed: a plain generate resumes (takes the lock).
     resumed = client.post(
@@ -405,10 +464,22 @@ def test_section_resources_merge_per_section_and_compose(outlined, ctx) -> None:
         json={"mode": "generate"},
     ).json()
     assert resumed["status"] == "ready"
-    _finish(client, course_id, resumed["lease_id"]).raise_for_status()
-    _save(client, course_id, second, "video", found["value"]).raise_for_status()
-    _save(client, course_id, second, "animation", fallback["value"]).raise_for_status()
-    _save(client, course_id, second, "compose").raise_for_status()
+    resumed_lease = resumed["lease_id"]
+    _save(
+        client, course_id, second, "video", found["value"], lease_id=resumed_lease
+    ).raise_for_status()
+    _save(
+        client,
+        course_id,
+        second,
+        "animation",
+        fallback["value"],
+        lease_id=resumed_lease,
+    ).raise_for_status()
+    _save(
+        client, course_id, second, "compose", lease_id=resumed_lease
+    ).raise_for_status()
+    _finish(client, course_id, resumed_lease).raise_for_status()
     detail = client.post(
         f"{BASE}/courses/{course_id}/chapters/1/generation-prepare",
         headers=INTERNAL,
@@ -439,15 +510,18 @@ def test_failed_phase_records_a_retryable_error_and_keeps_other_phases(
         headers=INTERNAL,
         json={"raw_output": GOOD_MARKDOWN},
     ).json()["value"]
-    _save(client, course_id, sid, "markdown", doc).raise_for_status()
-    _save(
+    _save_leased(client, course_id, sid, "markdown", doc).raise_for_status()
+    _save_leased(
         client, course_id, sid, "animation", failure="HTML 动画未生成。"
     ).raise_for_status()
-    sections = _prepare(client, course_id).json()["sections"]
+    prepared = _prepare(client, course_id).json()
+    sections = prepared["sections"]
     checkpoints = next(s for s in sections if s["section_id"] == sid)["checkpoints"]
     assert checkpoints == {"markdown": "completed", "animation": "failed"}
     # compose without a markdown/animation prerequisite is refused cleanly.
-    refused = _save(client, course_id, leaves[1], "compose")
+    refused = _save(
+        client, course_id, leaves[1], "compose", lease_id=prepared["lease_id"]
+    )
     assert refused.status_code == 422
 
 
@@ -466,7 +540,7 @@ def test_video_found_is_saved_as_available_and_composed(outlined, monkeypatch) -
         headers=INTERNAL,
         json={"raw_output": GOOD_MARKDOWN},
     ).json()["value"]
-    _save(client, course_id, sid, "markdown", doc).raise_for_status()
+    _save_leased(client, course_id, sid, "markdown", doc).raise_for_status()
     context = client.post(
         _section_url(course_id, sid, "video/context"), headers=INTERNAL
     ).json()
@@ -491,14 +565,14 @@ def test_video_found_is_saved_as_available_and_composed(outlined, monkeypatch) -
     ).json()
     assert found["status"] == "available", found
     assert found["value"]["videos"][0]["url"].startswith("https://www.bilibili.com/")
-    _save(client, course_id, sid, "video", found["value"]).raise_for_status()
+    _save_leased(client, course_id, sid, "video", found["value"]).raise_for_status()
     anim = client.post(
         _section_url(course_id, sid, "animation/validate"),
         headers=INTERNAL,
         json={"fallback": True},
     ).json()["value"]
-    _save(client, course_id, sid, "animation", anim).raise_for_status()
-    assert _save(client, course_id, sid, "compose").status_code == 200
+    _save_leased(client, course_id, sid, "animation", anim).raise_for_status()
+    assert _save_leased(client, course_id, sid, "compose").status_code == 200
 
 
 def test_unpublished_source_textbook_blocks_generation(outlined, ctx) -> None:  # noqa: F811
@@ -519,3 +593,313 @@ def test_unpublished_source_textbook_blocks_generation(outlined, ctx) -> None:  
     refused = _prepare(client, course_id).json()
     assert refused["status"] == "refused"
     assert refused["message"] == "教材未发布。"
+
+
+def _outline_snapshot(engine, course_id: str) -> dict:
+    import copy
+
+    from app.models import UserCourseKnowledgeOutline
+
+    with Session(engine) as session:
+        row = session.get(UserCourseKnowledgeOutline, (DEMO_USER_UID, course_id))
+        return copy.deepcopy(row.outline_data)
+
+
+def test_stale_expired_or_missing_lease_blocks_writes_without_mutating_outline(
+    outlined,
+    ctx,  # noqa: F811
+) -> None:
+    client, course_id, leaves = outlined
+    engine = ctx[1]
+    sid = leaves[0]
+    doc = client.post(
+        _section_url(course_id, sid, "markdown/validate"),
+        headers=INTERNAL,
+        json={"raw_output": GOOD_MARKDOWN},
+    ).json()["value"]
+    anim = client.post(
+        _section_url(course_id, sid, "animation/validate"),
+        headers=INTERNAL,
+        json={"fallback": True},
+    ).json()["value"]
+
+    # Seed baseline outline content under a valid lease.
+    lease_1 = _prepare(client, course_id).json()["lease_id"]
+    _save(client, course_id, sid, "markdown", doc, lease_id=lease_1).raise_for_status()
+    _save(
+        client, course_id, sid, "animation", anim, lease_id=lease_1
+    ).raise_for_status()
+    _save(client, course_id, sid, "compose", lease_id=lease_1).raise_for_status()
+    baseline = _outline_snapshot(engine, course_id)
+
+    # Omitting required JSON keys is rejected by payload validation (422).
+    assert (
+        client.put(
+            _section_url(course_id, sid, "resources"),
+            headers=INTERNAL,
+            json={"phase": "markdown", "value": doc},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            _section_url(course_id, sid, "resources"),
+            headers=INTERNAL,
+            json={"lease_id": lease_1, "phase": "markdown", "value": doc},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            _section_url(course_id, sid, "resources"),
+            headers=INTERNAL,
+            json={"chapter_id": "1", "phase": "markdown", "value": doc},
+        ).status_code
+        == 422
+    )
+    # Empty or mismatched lease ids return 409 and touch nothing.
+    for bad_lease in ("", "wrong-lease"):
+        res = _save(client, course_id, sid, "markdown", doc, lease_id=bad_lease)
+        assert res.status_code == 409
+    # Cross-chapter lease cannot write a section belonging to chapter 1.
+    ch2_lease = lock_service.start_course_generation(DEMO_USER_UID, course_id, "2")
+    try:
+        cross = _save(
+            client,
+            course_id,
+            sid,
+            "markdown",
+            doc,
+            chapter_id="2",
+            lease_id=ch2_lease.lease_id,
+        )
+        assert cross.status_code == 422
+    finally:
+        lock_service.finish_course_generation(
+            DEMO_USER_UID, course_id, "2", ch2_lease.lease_id
+        )
+    assert _outline_snapshot(engine, course_id) == baseline
+
+    # Expired lease (no replacement run yet) returns 409 for content and errors.
+    _age_leases(lock_service.LEASE_TTL_SECONDS)
+    expired_doc = {**doc, "markdown": doc["markdown"] + "\n\nstale edit"}
+    assert (
+        _save(
+            client, course_id, sid, "markdown", expired_doc, lease_id=lease_1
+        ).status_code
+        == 409
+    )
+    assert (
+        _save(
+            client, course_id, sid, "markdown", failure="stale error", lease_id=lease_1
+        ).status_code
+        == 409
+    )
+    assert _outline_snapshot(engine, course_id) == baseline
+
+    # Run 2 takes lease_2; Run 1's stale writes stay blocked while Run 2 succeeds.
+    lease_2 = _prepare(client, course_id, mode="regenerate").json()["lease_id"]
+    assert lease_2 != lease_1
+    after_prepare = _outline_snapshot(engine, course_id)
+    for args in (
+        {"phase": "markdown", "value": expired_doc},
+        {"phase": "compose"},
+        {"phase": "animation", "failure": "stale error"},
+    ):
+        assert (
+            _save(client, course_id, sid, lease_id=lease_1, **args).status_code == 409
+        )
+    assert _outline_snapshot(engine, course_id) == after_prepare
+
+    fresh_doc = {**doc, "markdown": doc["markdown"] + "\n\nfresh edit"}
+    assert (
+        _save(
+            client, course_id, sid, "markdown", fresh_doc, lease_id=lease_2
+        ).status_code
+        == 200
+    )
+    updated = _outline_snapshot(engine, course_id)
+    assert "fresh edit" in str(updated)
+    assert "stale edit" not in str(updated)
+
+
+def test_save_section_phase_rolls_back_when_lease_is_lost_before_commit(
+    outlined,
+    ctx,  # noqa: F811
+    monkeypatch,
+) -> None:
+    from app.services import resource_service
+
+    client, course_id, leaves = outlined
+    engine = ctx[1]
+    sid = leaves[0]
+    doc = client.post(
+        _section_url(course_id, sid, "markdown/validate"),
+        headers=INTERNAL,
+        json={"raw_output": GOOD_MARKDOWN},
+    ).json()["value"]
+    lease_1 = _prepare(client, course_id).json()["lease_id"]
+    baseline = _outline_snapshot(engine, course_id)
+
+    real_upsert = resource_service.upsert_user_course_knowledge_outline
+    lease_2_holder: list[str] = []
+
+    def upsert_then_steal(*args, **kwargs):
+        result = real_upsert(*args, **kwargs)
+        _age_leases(lock_service.LEASE_TTL_SECONDS)
+        lease_2_holder.append(
+            lock_service.start_course_generation(DEMO_USER_UID, course_id, "1").lease_id
+        )
+        return result
+
+    monkeypatch.setattr(
+        resource_service, "upsert_user_course_knowledge_outline", upsert_then_steal
+    )
+    res = _save(client, course_id, sid, "markdown", doc, lease_id=lease_1)
+    assert res.status_code == 409
+    assert _outline_snapshot(engine, course_id) == baseline
+    assert lease_2_holder
+    assert (
+        lock_service.has_active_course_generation_lease(
+            DEMO_USER_UID, course_id, "1", lease_2_holder[0]
+        )
+        is True
+    )
+
+
+def test_finish_generation_with_lost_or_expired_lease_skips_scoring_and_weaknesses(
+    outlined,
+    ctx,  # noqa: F811
+    monkeypatch,
+) -> None:
+    from app.models import ChapterWeakness
+    from app.orchestration.agents.course_resources import markdown as markdown_mod
+
+    client, course_id, leaves = outlined
+    engine = ctx[1]
+    scored_calls: list[str] = []
+    monkeypatch.setattr(
+        markdown_mod,
+        "_score_generated_resources",
+        lambda uid, _outline: scored_calls.append(uid),
+    )
+
+    with Session(engine) as session:
+        weakness = ChapterWeakness(
+            weakness_id="wk-1",
+            user_uid=DEMO_USER_UID,
+            course_node_id=course_id,
+            chapter_id="1",
+            knowledge_point_id="kp_1",
+            knowledge_point_name="复杂度",
+            severity=3,
+            consumed=False,
+        )
+        session.add(weakness)
+        session.commit()
+        weakness_id = weakness.weakness_id
+
+    def is_consumed() -> bool:
+        with Session(engine) as session:
+            return session.get(ChapterWeakness, weakness_id).consumed
+
+    lease_1 = _prepare(client, course_id).json()["lease_id"]
+    _age_leases(lock_service.LEASE_TTL_SECONDS)
+
+    # Expired lease (no Run 2 yet): must not score, consume, or claim release.
+    expired_finish = _finish(
+        client, course_id, lease_1, succeeded_section_ids=[leaves[0]]
+    )
+    assert expired_finish.json() == {"released": False, "scored": False}
+    assert scored_calls == []
+    assert is_consumed() is False
+
+    # Superseded lease: must not score, consume weaknesses, or release Run 2's lease.
+    lease_2 = _prepare(client, course_id).json()["lease_id"]
+    stale_finish = _finish(
+        client, course_id, lease_1, succeeded_section_ids=[leaves[0]]
+    )
+    assert stale_finish.json() == {"released": False, "scored": False}
+    assert scored_calls == []
+    assert is_consumed() is False
+    assert _prepare(client, course_id).json()["status"] == "busy"
+
+    # Run 2 finishes with the active lease: scores, consumes, and releases.
+    valid_finish = _finish(
+        client, course_id, lease_2, succeeded_section_ids=[leaves[0]]
+    )
+    assert valid_finish.json() == {"released": True, "scored": True}
+    assert scored_calls == [DEMO_USER_UID]
+    assert is_consumed() is True
+    assert _prepare(client, course_id).json()["status"] == "ready"
+
+
+def test_finish_generation_skips_weakness_consumption_if_lease_lost_during_scoring(
+    outlined,
+    ctx,  # noqa: F811
+    monkeypatch,
+) -> None:
+    from app.models import ChapterWeakness
+    from app.orchestration.agents.course_resources import markdown as markdown_mod
+
+    client, course_id, leaves = outlined
+    engine = ctx[1]
+    with Session(engine) as session:
+        weakness = ChapterWeakness(
+            weakness_id="wk-1",
+            user_uid=DEMO_USER_UID,
+            course_node_id=course_id,
+            chapter_id="1",
+            knowledge_point_id="kp_1",
+            knowledge_point_name="复杂度",
+            severity=3,
+            consumed=False,
+        )
+        session.add(weakness)
+        session.commit()
+        weakness_id = weakness.weakness_id
+
+    lease_1 = _prepare(client, course_id).json()["lease_id"]
+    lease_2_holder: list[str] = []
+
+    def score_then_steal(_uid, _outline):
+        _age_leases(lock_service.LEASE_TTL_SECONDS)
+        lease_2_holder.append(
+            lock_service.start_course_generation(DEMO_USER_UID, course_id, "1").lease_id
+        )
+
+    monkeypatch.setattr(markdown_mod, "_score_generated_resources", score_then_steal)
+    res = _finish(client, course_id, lease_1, succeeded_section_ids=[leaves[0]])
+    assert res.json() == {"released": False, "scored": False}
+    with Session(engine) as session:
+        assert session.get(ChapterWeakness, weakness_id).consumed is False
+    assert lease_2_holder
+    assert (
+        lock_service.has_active_course_generation_lease(
+            DEMO_USER_UID, course_id, "1", lease_2_holder[0]
+        )
+        is True
+    )
+
+
+def test_lease_helpers_reject_missing_empty_and_expired_leases() -> None:
+    assert (
+        lock_service.has_active_course_generation_lease("u", "c", "1", "missing")
+        is False
+    )
+    lease = lock_service.start_course_generation("u", "c", "1")
+    assert lock_service.has_active_course_generation_lease("u", "c", "1", "") is False
+    assert (
+        lock_service.has_active_course_generation_lease("u", "c", "1", lease.lease_id)
+        is True
+    )
+    with pytest.raises(lock_service.ChapterLeaseLostError):
+        lock_service.assert_course_generation_lease("u", "c", "1", "other")
+    _age_leases(lock_service.LEASE_TTL_SECONDS)
+    assert (
+        lock_service.has_active_course_generation_lease("u", "c", "1", lease.lease_id)
+        is False
+    )
+    with pytest.raises(lock_service.ChapterLeaseLostError):
+        lock_service.assert_course_generation_lease("u", "c", "1", lease.lease_id)
+    assert lock_service.finish_course_generation("u", "c", "1", lease.lease_id) is False
