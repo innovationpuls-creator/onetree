@@ -249,7 +249,10 @@ export function SlotSection() {
 							const chain = binding?.fallback_chain ?? [];
 							return (
 								<li key={scene.id} className="mc-scene">
-									<strong>{scene.label}</strong>
+									<div className="mc-scene-head">
+										<strong>{scene.label}</strong>
+										<p className="mc-hint">{scene.description}</p>
+									</div>
 									<ModelSelect
 										id={`mc-scene-${scene.id}`}
 										label="模型"
