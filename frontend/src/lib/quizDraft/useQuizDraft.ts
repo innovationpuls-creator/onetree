@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+	clearPendingSubmission,
 	DraftConflict,
 	type DraftScope,
 	deleteDraft,
@@ -179,6 +180,47 @@ export function useQuizDraft(
 		setDirty(false);
 		setMessage("已读取最新草稿");
 	}, []);
+	const clearPending = useCallback((clientSubmissionId: string) => {
+		const active = state.current;
+		const task = queue.current
+			.catch(() => {})
+			.then(async () => {
+				if (!active.scope || active !== state.current)
+					throw new Error("测验已切换，请重新进入当前章节");
+				const saved = await clearPendingSubmission(
+					active.scope,
+					clientSubmissionId,
+					active.revision,
+				);
+				if (active !== state.current) return;
+				active.pending = null;
+				setPending(null);
+				active.blocked = false;
+				setConflict(false);
+				if (!saved) {
+					active.revision = 0;
+					setDirty(true);
+					setMessage(
+						"已保存的草稿已被另一窗口清除，当前输入仍保留，请重新保存",
+					);
+					return;
+				}
+				active.revision = saved.revision;
+			})
+			.catch((error) => {
+				if (active === state.current) {
+					setDirty(true);
+					setConflict(error instanceof DraftConflict);
+					active.blocked = error instanceof DraftConflict;
+					setMessage(
+						error instanceof Error ? error.message : "本机草稿保存失败，请重试",
+					);
+				}
+				throw error;
+			});
+		queue.current = task.catch(() => {});
+		return task;
+	}, []);
 	const complete = useCallback(async () => {
 		const active = state.current;
 		await queue.current;
@@ -199,6 +241,7 @@ export function useQuizDraft(
 		conflict,
 		pending,
 		save,
+		clearPending,
 		reload,
 		complete,
 		markDirty,
