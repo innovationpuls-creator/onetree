@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app.core.security import hash_password
@@ -207,53 +208,31 @@ def import_accounts(
     created = 0
     updated = 0
     failures: list[AdminAccountImportFailure] = []
+    # Duplicate identifiers within the same CSV are rejected after the first
+    # succeeded row so a repeated row never silently turns into an update.
+    seen_identifiers: set[str] = set()
     for row_number, row in enumerate(reader, start=2):
         identifier = (row.get("identifier") or "").strip()
         try:
-            username = _required(row, "username")
-            password = (row.get("password") or "").strip()
-            role = _parse_role(row.get("role"))
-            is_active = _parse_bool(row.get("is_active"))
-            school = _required(row, "school")
-            major = _required(row, "major")
-            class_name = _required(row, "class_name")
-            if not identifier:
-                raise ValueError("identifier 不能为空")
-            if identifier == class_name:
-                raise ValueError("班级不能填写登录标识")
-
-            existing = find_user(session, identifier)
-            if existing:
-                _ensure_not_self_lockout(existing, current_user, role, is_active)
-                existing.username = username
-                existing.role = role
-                existing.is_active = is_active
-                existing.school = school
-                existing.major = major
-                existing.class_name = class_name
-                existing.updated_at = datetime.now(timezone.utc)
-                if password:
-                    existing.password_hash = hash_password(password)
-                session.add(existing)
-                updated += 1
-                continue
-
-            if not password:
-                raise ValueError("新账号 password 不能为空")
-            account = User(
-                uid=str(uuid4()),
-                username=username,
+            outcome = _import_account_row(
+                session=session,
+                row=row,
                 identifier=identifier,
-                role=role,
-                school=school,
-                major=major,
-                class_name=class_name,
-                provider="password",
-                password_hash=hash_password(password),
-                is_active=is_active,
+                current_user=current_user,
+                seen_identifiers=seen_identifiers,
             )
-            session.add(account)
-            created += 1
+            if outcome == "created":
+                created += 1
+            else:
+                updated += 1
+        except SQLAlchemyError as exc:
+            failures.append(
+                AdminAccountImportFailure(
+                    row=row_number,
+                    identifier=identifier or None,
+                    reason=f"数据库写入失败: {exc.__class__.__name__}",
+                )
+            )
         except ValueError as exc:
             failures.append(
                 AdminAccountImportFailure(
@@ -270,6 +249,72 @@ def import_accounts(
         failed=len(failures),
         failures=failures,
     )
+
+
+def _import_account_row(
+    session: Session,
+    row: dict[str, str],
+    identifier: str,
+    current_user: User,
+    seen_identifiers: set[str],
+) -> str:
+    username = _required(row, "username")
+    password = (row.get("password") or "").strip()
+    role = _parse_role(row.get("role"))
+    is_active = _parse_bool(row.get("is_active"))
+    school = _required(row, "school")
+    major = _required(row, "major")
+    class_name = _required(row, "class_name")
+    if not identifier:
+        raise ValueError("identifier 不能为空")
+    if identifier == class_name:
+        raise ValueError("班级不能填写登录标识")
+    if identifier in seen_identifiers:
+        raise ValueError("CSV 中 identifier 重复")
+
+    existing = find_user(session, identifier)
+    if existing:
+        _ensure_not_self_lockout(existing, current_user, role, is_active)
+        next_password_hash = hash_password(password) if password else None
+        try:
+            with session.begin_nested():
+                existing.username = username
+                existing.role = role
+                existing.is_active = is_active
+                existing.school = school
+                existing.major = major
+                existing.class_name = class_name
+                existing.updated_at = datetime.now(timezone.utc)
+                if next_password_hash is not None:
+                    existing.password_hash = next_password_hash
+                session.add(existing)
+                session.flush()
+        except Exception:
+            session.expire(existing)
+            raise
+        seen_identifiers.add(identifier)
+        return "updated"
+
+    if not password:
+        raise ValueError("新账号 password 不能为空")
+    password_hash = hash_password(password)
+    with session.begin_nested():
+        account = User(
+            uid=str(uuid4()),
+            username=username,
+            identifier=identifier,
+            role=role,
+            school=school,
+            major=major,
+            class_name=class_name,
+            provider="password",
+            password_hash=password_hash,
+            is_active=is_active,
+        )
+        session.add(account)
+        session.flush()
+    seen_identifiers.add(identifier)
+    return "created"
 
 
 def export_accounts(session: Session) -> str:
