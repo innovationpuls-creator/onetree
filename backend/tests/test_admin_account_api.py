@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from sqlmodel import Session, create_engine, select
+from sqlmodel import Session, create_engine, select, text
 
 from app.main import create_app
 from app.models import (
@@ -700,3 +700,243 @@ def test_batch_delete_is_atomic_when_any_account_owns_cultivation_program(
             ).all()
             != []
         )
+
+
+def test_admin_import_failed_update_does_not_mutate_existing_account(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "原姓名",
+            "identifier": "import-existing-fail@example.com",
+            "password": "old-password-123",
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    ).json()
+
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        before = session.get(User, created["uid"])
+        assert before is not None
+        snapshot = (
+            before.username,
+            before.role,
+            before.school,
+            before.major,
+            before.class_name,
+            before.is_active,
+            before.password_hash,
+            before.updated_at,
+        )
+
+    overlong_password = "密" * 25  # 75 UTF-8 bytes, rejected by bcrypt 5.x
+    assert len(overlong_password.encode("utf-8")) == 75
+    csv_text = (
+        "username,identifier,password,role,is_active,school,major,class_name\n"
+        "合法新账号,import-valid-alongside-fail@example.com,valid-password-123,student,true,南山大学,软件工程,一班\n"
+        f"被篡改姓名,import-existing-fail@example.com,{overlong_password},admin,false,修改学校,修改专业,修改班级\n"
+    )
+
+    import_response = client.post(
+        "/api/admin/accounts/import",
+        headers=headers,
+        json={"csv_text": csv_text},
+    )
+
+    assert import_response.status_code == 200
+    body = import_response.json()
+    assert body["created"] == 1
+    assert body["updated"] == 0
+    assert body["failed"] == 1
+    assert len(body["failures"]) == 1
+    assert body["failures"][0]["row"] == 3
+    assert body["failures"][0]["identifier"] == "import-existing-fail@example.com"
+    assert "72 bytes" in body["failures"][0]["reason"]
+
+    with Session(engine) as session:
+        after = session.get(User, created["uid"])
+        assert after is not None
+        assert (
+            after.username,
+            after.role,
+            after.school,
+            after.major,
+            after.class_name,
+            after.is_active,
+            after.password_hash,
+            after.updated_at,
+        ) == snapshot
+
+        valid_new = session.exec(
+            select(User).where(
+                User.identifier == "import-valid-alongside-fail@example.com"
+            )
+        ).first()
+        assert valid_new is not None
+        assert valid_new.username == "合法新账号"
+
+
+def test_admin_import_rejects_duplicate_identifier_in_same_csv(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Duplicate identifiers in one CSV fail after the first succeeded row."""
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    existing = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "初始姓名",
+            "identifier": "dup-existing@example.com",
+            "password": "old-password-123",
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    ).json()
+
+    csv_text = (
+        "username,identifier,password,role,is_active,school,major,class_name\n"
+        "首次创建,dup-new@example.com,new-password-123,student,true,南山大学,软件工程,一班\n"
+        "重复覆盖,dup-new@example.com,other-password-456,admin,false,修改学校,修改专业,二班\n"
+        "首次更新,dup-existing@example.com,,student,true,南山大学,软件工程,三班\n"
+        "二次更新,dup-existing@example.com,,admin,false,修改学校,修改专业,四班\n"
+    )
+
+    import_response = client.post(
+        "/api/admin/accounts/import",
+        headers=headers,
+        json={"csv_text": csv_text},
+    )
+
+    assert import_response.status_code == 200
+    body = import_response.json()
+    assert body["created"] == 1
+    assert body["updated"] == 1
+    assert body["failed"] == 2
+    assert body["failures"] == [
+        {
+            "row": 3,
+            "identifier": "dup-new@example.com",
+            "reason": "CSV 中 identifier 重复",
+        },
+        {
+            "row": 5,
+            "identifier": "dup-existing@example.com",
+            "reason": "CSV 中 identifier 重复",
+        },
+    ]
+
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        dup_new = session.exec(
+            select(User).where(User.identifier == "dup-new@example.com")
+        ).one()
+        assert dup_new.username == "首次创建"
+        assert dup_new.role == "student"
+        assert dup_new.is_active is True
+        assert dup_new.class_name == "一班"
+
+        dup_existing = session.get(User, existing["uid"])
+        assert dup_existing is not None
+        assert dup_existing.username == "首次更新"
+        assert dup_existing.role == "student"
+        assert dup_existing.is_active is True
+        assert dup_existing.class_name == "三班"
+
+
+def test_admin_import_savepoint_rolls_back_db_error_row_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "回滚前姓名",
+            "identifier": "savepoint-existing@example.com",
+            "password": "old-password-123",
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    ).json()
+
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        session.exec(
+            text(
+                'ALTER TABLE "user" '
+                "ADD CONSTRAINT chk_test_no_db_fail CHECK (username <> 'db-fail')"
+            )
+        )
+        session.commit()
+        before = session.get(User, created["uid"])
+        assert before is not None
+        snapshot = (
+            before.username,
+            before.role,
+            before.school,
+            before.major,
+            before.class_name,
+            before.is_active,
+            before.password_hash,
+            before.updated_at,
+        )
+
+    csv_text = (
+        "username,identifier,password,role,is_active,school,major,class_name\n"
+        "db-fail,savepoint-existing@example.com,,admin,false,修改学校,修改专业,修改班级\n"
+        "后续成功,savepoint-after-fail@example.com,valid-password-123,student,true,南山大学,软件工程,二班\n"
+    )
+
+    import_response = client.post(
+        "/api/admin/accounts/import",
+        headers=headers,
+        json={"csv_text": csv_text},
+    )
+
+    assert import_response.status_code == 200
+    body = import_response.json()
+    assert body["created"] == 1
+    assert body["updated"] == 0
+    assert body["failed"] == 1
+    assert body["failures"][0]["row"] == 2
+    assert body["failures"][0]["identifier"] == "savepoint-existing@example.com"
+    assert "数据库写入失败" in body["failures"][0]["reason"]
+
+    with Session(engine) as session:
+        after = session.get(User, created["uid"])
+        assert after is not None
+        assert (
+            after.username,
+            after.role,
+            after.school,
+            after.major,
+            after.class_name,
+            after.is_active,
+            after.password_hash,
+            after.updated_at,
+        ) == snapshot
+
+        after_fail = session.exec(
+            select(User).where(User.identifier == "savepoint-after-fail@example.com")
+        ).first()
+        assert after_fail is not None
+        assert after_fail.username == "后续成功"
