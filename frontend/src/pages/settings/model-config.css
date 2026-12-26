@@ -319,6 +319,10 @@
 	border-radius: var(--radius-md);
 	background: var(--color-surface-raised);
 }
+.mc-scene-head {
+	display: grid;
+	gap: var(--space-4);
+}
 .mc-details > summary {
 	cursor: pointer;
 	font-size: 0.875rem;

@@ -344,6 +344,14 @@ describe("ModelConfigPage — slots (AC-1 / AC-2)", () => {
 		expect(text?.disabled).toBe(true);
 		expect(text?.textContent).toContain("不支持图片输入");
 		expect(vision?.disabled).toBe(false);
+		expect(screen.getByText("路径、大纲与小节内容")).toBeTruthy();
+		expect(screen.getByText("文字测验与纯文字答疑")).toBeTruthy();
+		expect(screen.getByText("图片题判分与带图答疑")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"章节测验出题、文字判分（代码、简答及无图图片题），以及不带图的 Forest AI 答疑。",
+			),
+		).toBeTruthy();
 	});
 
 	it("only admins see the knowledge-base slots (separate configs per role)", async () => {
