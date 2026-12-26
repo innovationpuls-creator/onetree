@@ -50,19 +50,35 @@ interface StoredAuth {
 	token: string;
 }
 
-function loadAuth(): StoredAuth | null {
+function parseAuth(raw: string | null): StoredAuth | null {
+	if (!raw) return null;
 	try {
-		const stored = localStorage.getItem(STORAGE_KEY);
-		if (stored) {
-			const parsed = JSON.parse(stored) as StoredAuth;
-			if (parsed.user?.uid && parsed.token) {
-				return { user: normalizeUser(parsed.user), token: parsed.token };
-			}
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object") return null;
+		const { user, token } = parsed as Partial<StoredAuth>;
+		if (
+			typeof token === "string" &&
+			token.length > 0 &&
+			user &&
+			typeof user === "object" &&
+			typeof user.uid === "string" &&
+			user.uid.length > 0
+		) {
+			return { user: normalizeUser(user), token };
 		}
 	} catch {
 		/* corrupted data — treat as logged out */
 	}
 	return null;
+}
+
+function loadAuth(): StoredAuth | null {
+	try {
+		return parseAuth(localStorage.getItem(STORAGE_KEY));
+	} catch {
+		/* storage unavailable — treat as logged out */
+		return null;
+	}
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -110,6 +126,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		window.addEventListener(AUTH_INVALID_EVENT, handleAuthInvalid);
 		return () =>
 			window.removeEventListener(AUTH_INVALID_EVENT, handleAuthInvalid);
+	}, [adopt]);
+
+	useEffect(() => {
+		if (typeof window === "undefined") {
+			return undefined;
+		}
+
+		const handleStorage = (event: StorageEvent) => {
+			if (event.key !== STORAGE_KEY) return;
+			if (event.storageArea && event.storageArea !== localStorage) return;
+
+			const next = parseAuth(event.newValue);
+			const current = own.current;
+
+			if (!next) {
+				if (!current) return;
+				adopt(null);
+				endSession();
+				return;
+			}
+
+			const samePerson = current?.user.uid === next.user.uid;
+			if (samePerson && current.token === next.token) {
+				own.current = next;
+				setUser(next.user);
+				return;
+			}
+
+			adopt(next);
+			if (!samePerson) endSession();
+		};
+
+		window.addEventListener("storage", handleStorage);
+		return () => window.removeEventListener("storage", handleStorage);
 	}, [adopt]);
 
 	const login = useCallback(
