@@ -51,7 +51,7 @@ export default function Preview() {
 				<a href="#practice">测验</a>
 				<a href="#progress">进度</a>
 			</nav>
-			<main className="page">
+			<main className="page" data-light>
 				<section className="brand-ink" data-hero>
 					<h1 className="h2">第 3 章　极限与连续</h1>
 					<p>还剩两节和一次测验，大约 40 分钟。</p>

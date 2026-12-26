@@ -1,0 +1,167 @@
+/* 小节进度环：填多少写在 --ring 里，0 到 1；写完变成学完的绿点 */
+@property --ring {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 0;
+}
+.step-ring {
+	--ring: 0;
+	--ring-width: 3px;
+	position: relative;
+	flex: none;
+	display: inline-block;
+	inline-size: 18px;
+	block-size: 18px;
+	border-radius: var(--radius-full);
+	background: conic-gradient(
+		var(--color-primary-graphic) calc(var(--ring) * 1turn),
+		var(--color-border) 0
+	);
+	mask: radial-gradient(
+		closest-side,
+		oklch(0% 0 0 / var(--hole, 0)) calc(100% - var(--ring-width) - 0.5px),
+		oklch(0% 0 0) calc(100% - var(--ring-width))
+	);
+	transition: --ring calc(var(--spring-grow-duration) * 1.6)
+		var(--ease-editorial);
+}
+.step-ring[data-state="done"] {
+	--hole: 1;
+	background: var(--color-success);
+}
+html[data-motion-tier="minimal"] .step-ring {
+	transition: none;
+}
+
+/* 旅程导航：一条浅底，选中的底块跟着走 */
+.stage-nav {
+	display: inline-flex;
+	gap: var(--space-4);
+	max-inline-size: 100%;
+	padding: var(--space-4);
+	border-radius: var(--radius-full);
+	background: var(--color-surface-inset);
+}
+.stage-nav > li {
+	position: relative;
+	display: grid;
+	place-items: center;
+	min-block-size: 40px;
+	padding-inline: var(--space-20);
+	font-size: var(--text-body-sm);
+	line-height: 1.3;
+	white-space: nowrap;
+	color: var(--color-text-muted);
+	transition: color var(--spring-settle-duration) linear;
+}
+.stage-nav > li > span:last-child {
+	position: relative;
+}
+.stage-nav > li[data-state="done"] {
+	color: var(--color-text-secondary);
+}
+.stage-nav > li[aria-current] {
+	color: var(--color-text-primary);
+}
+.stage-nav-lens,
+/* 静态页面没有底块元素：选中的那一段自己带底色 */
+.stage-nav > li[aria-current]:not(:has(> .stage-nav-lens))::before {
+	position: absolute;
+	inset: 0;
+	border-radius: var(--radius-full);
+	background: var(--color-surface-raised);
+	box-shadow: var(--shadow-sm);
+	content: "";
+}
+@media (width < 640px) {
+	.stage-nav > li {
+		padding-inline: var(--space-12);
+	}
+}
+
+/* 学完的那一站长出的叶子：弧线是枝，叶子朝里 */
+.field-leaf {
+	position: absolute;
+	inset-block-start: 50%;
+	inset-inline-start: 0;
+	inline-size: 5.5rem;
+	block-size: 2.75rem;
+	background: linear-gradient(100deg, oklch(56% 0.11 145), oklch(70% 0.13 140));
+	/* 叶柄在右端，叶尖朝左上 */
+	mask:
+		url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 44" preserveAspectRatio="none"><path fill-rule="evenodd" d="M88 22C72 2 38-6 0 14C14 40 58 50 88 22ZM86 21.2C62 14 36 12.500 12 15.600C36 14.700 62 17 86 23Z"/></svg>')
+		center / 100% 100%;
+	/* 位置写在 translate 里：转和长都绕着站点的圆心 */
+	translate: calc(-100% - 12px) -50%;
+	transform: rotate(24deg);
+	transform-origin: calc(100% + 12px) 50%;
+	pointer-events: none;
+}
+.slide .field-leaf {
+	inline-size: 190px;
+	block-size: 95px;
+}
+.field[data-shape="arch"] .field-leaf {
+	inset: 0 auto auto 50%;
+	transform: rotate(-58deg);
+}
+@container (max-width: 47.9375rem) {
+	.field-leaf {
+		inline-size: 3.75rem;
+		block-size: 1.875rem;
+	}
+}
+
+/* 内容页的光：给 <main> 写 data-light，光从那一侧照过来，对面留一点凉的。
+   画在 body 上，页面倾、缩的时候它不动 */
+body:has([data-light]) {
+	--light-x: 100%;
+	--light-y: 0%;
+	min-block-size: 100svh;
+	background:
+		radial-gradient(
+			62rem 44rem at var(--light-x) var(--light-y),
+			oklch(86% 0.105 66 / 0.78),
+			oklch(90% 0.07 60 / 0.3) 46%,
+			oklch(92% 0.05 60 / 0) 74%
+		)
+		fixed,
+		radial-gradient(
+			52rem 38rem at calc(100% - var(--light-x)) calc(100% - var(--light-y)),
+			oklch(87% 0.045 330 / 0.55),
+			oklch(90% 0.03 330 / 0) 72%
+		)
+		fixed,
+		var(--color-background);
+}
+body:has([data-light="left"]) {
+	--light-x: 0%;
+}
+body:has([data-light="bottom"]) {
+	--light-y: 100%;
+}
+
+/* 从那一处长成整页时用的几层 */
+.ot-open {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	overflow: clip;
+}
+/* 长出来的那张纸的影子：纸和旧页颜色一样，靠它看得出边 */
+.ot-rim {
+	overflow: visible;
+	box-shadow: var(--shadow-lg);
+}
+.ot-open > span {
+	position: absolute;
+	inset: 0 auto auto 0;
+	inline-size: max-content;
+	transform-origin: 0 0;
+	text-wrap: balance;
+}
+@media print {
+	.ot-open {
+		display: none;
+	}
+}

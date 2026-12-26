@@ -180,6 +180,7 @@ export function buildCss({
 		["版式", fs.readFileSync(path.join(src, "layout.css"), "utf8")],
 		["招牌背景的图和站点位置", buildField(path.join(src, "..", "art"))],
 		["招牌背景", fs.readFileSync(path.join(src, "field.css"), "utf8")],
+		["旅程", fs.readFileSync(path.join(src, "journey.css"), "utf8")],
 		["CSS 动词", fs.readFileSync(path.join(src, "verbs.css"), "utf8")],
 		["改进", fs.readFileSync(path.join(src, "improve.css"), "utf8")],
 	];

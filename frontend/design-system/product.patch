@@ -510,7 +510,7 @@ index ef965a4..d2f73b2 100644
  							)}
  						</g>
 diff --git a/src/components/ui/SlideToSubmit.tsx b/src/components/ui/SlideToSubmit.tsx
-index 7ab8b35..f8abf3f 100644
+index 7ab8b35..7c09326 100644
 --- a/src/components/ui/SlideToSubmit.tsx
 +++ b/src/components/ui/SlideToSubmit.tsx
 @@ -5,13 +5,15 @@ import {
@@ -530,7 +530,7 @@ index 7ab8b35..f8abf3f 100644
  } from "react";
  import {
  	originProps,
-@@ -39,6 +41,9 @@ interface SlideToSubmitProps {
+@@ -39,15 +41,22 @@ interface SlideToSubmitProps {
  	/** 提交中：滑块停在终点，轨道显示当前步骤。 */
  	busy?: boolean;
  	busyText?: string;
@@ -539,8 +539,11 @@ index 7ab8b35..f8abf3f 100644
 +	doneText?: string;
  	/** 每次变化表示一次失败：滑块回到起点并轻摇一次。 */
  	failureKey?: number;
++	/** 滑块走了多少（0 到 1），每动一下调用一次：页面跟着手动。 */
++	onSlide?: (progress: number, thumb: HTMLElement) => void;
  	/** 放在什么面上：纸面（默认）或深墨面（凹槽轨道、可提交时珊瑚旋钮）。 */
-@@ -47,7 +52,9 @@ interface SlideToSubmitProps {
+ 	tone?: "paper" | "ink";
+ }
  
  interface Drag {
  	pointerId: number;
@@ -550,7 +553,7 @@ index 7ab8b35..f8abf3f 100644
  	moved: number;
  }
  
-@@ -64,19 +71,29 @@ function useSlide(
+@@ -64,19 +73,29 @@ function useSlide(
  		thumb: RefObject<HTMLButtonElement>;
  	},
  	commit: () => void,
@@ -582,7 +585,7 @@ index 7ab8b35..f8abf3f 100644
  			moved: 0,
  		};
  		event.currentTarget.setPointerCapture?.(event.pointerId);
-@@ -86,12 +103,18 @@ function useSlide(
+@@ -86,12 +105,18 @@ function useSlide(
  		if (!d || d.pointerId !== event.pointerId) return;
  		const dx = event.clientX - d.startX;
  		d.moved = Math.max(d.moved, Math.abs(dx));
@@ -603,7 +606,7 @@ index 7ab8b35..f8abf3f 100644
  		if (travel.current > 0 && x.get() >= travel.current * SLIDE_COMMIT_RATIO)
  			commit();
  		else settleBack();
-@@ -100,14 +123,32 @@ function useSlide(
+@@ -100,14 +125,32 @@ function useSlide(
  	const nudge = () => {
  		const t = travelOf(refs.track.current, refs.thumb.current);
  		if (!press.allowTransform || t === 0) return;
@@ -638,16 +641,18 @@ index 7ab8b35..f8abf3f 100644
  		travel,
  	};
  }
-@@ -125,6 +166,8 @@ export function SlideToSubmit({
+@@ -125,7 +168,10 @@ export function SlideToSubmit({
  	disabledText,
  	busy = false,
  	busyText,
 +	done = false,
 +	doneText = "已提交",
  	failureKey = 0,
++	onSlide,
  	tone = "paper",
  }: SlideToSubmitProps) {
-@@ -135,34 +178,52 @@ export function SlideToSubmit({
+ 	const hintId = useId();
+@@ -135,34 +181,62 @@ export function SlideToSubmit({
  	const settle = useVerb("travel");
  	const commit = () => {
  		const t = travelOf(track.current, thumb.current);
@@ -663,6 +668,16 @@ index 7ab8b35..f8abf3f 100644
  	const fill = useTransform(x, (v) =>
  		slide.travel.current ? v / slide.travel.current : 0,
  	);
++	const sliding = useRef(onSlide);
++	sliding.current = onSlide;
++	useEffect(
++		() =>
++			x.on("change", (v) => {
++				const t = slide.travel.current;
++				if (thumb.current) sliding.current?.(t ? v / t : 0, thumb.current);
++			}),
++		[x, slide.travel],
++	);
 +	// 滑块走近时提示让开：不从字底下穿过去。
 +	const hint = useTransform(fill, (v) => Math.max(0, 1 - v * 1.8));
  	useParkAndShake({
@@ -709,7 +724,7 @@ index 7ab8b35..f8abf3f 100644
  			data-tone={tone}
  		>
  			<motion.span
-@@ -170,9 +231,13 @@ export function SlideToSubmit({
+@@ -170,9 +244,13 @@ export function SlideToSubmit({
  				style={{ scaleX: fill }}
  				aria-hidden="true"
  			/>
@@ -725,7 +740,7 @@ index 7ab8b35..f8abf3f 100644
  			<motion.button
  				ref={thumb}
  				type="button"
-@@ -181,25 +246,38 @@ export function SlideToSubmit({
+@@ -181,25 +259,38 @@ export function SlideToSubmit({
  				aria-label={label}
  				aria-describedby={hintId}
  				aria-busy={busy || undefined}
@@ -769,7 +784,7 @@ index 7ab8b35..f8abf3f 100644
  			</span>
  		</div>
  	);
-@@ -209,6 +287,7 @@ function useParkAndShake({
+@@ -209,6 +300,7 @@ function useParkAndShake({
  	x,
  	track,
  	thumb,
@@ -777,7 +792,7 @@ index 7ab8b35..f8abf3f 100644
  	busy,
  	failureKey,
  	allowTransform,
-@@ -216,30 +295,57 @@ function useParkAndShake({
+@@ -216,30 +308,57 @@ function useParkAndShake({
  	x: MotionValue<number>;
  	track: RefObject<HTMLDivElement>;
  	thumb: RefObject<HTMLButtonElement>;
@@ -1232,19 +1247,24 @@ index 067673d..d566acc 100644
  			// 退场动画播放时焦点已经交还；这期间学生移到了别处，就不再抢回来。
  			if (!target || (dialog && focusMovedOn(dialog))) return;
 diff --git a/src/lib/motion/PageStage.tsx b/src/lib/motion/PageStage.tsx
-index 0526afe..ddb0ac9 100644
+index 0526afe..673a84a 100644
 --- a/src/lib/motion/PageStage.tsx
 +++ b/src/lib/motion/PageStage.tsx
-@@ -20,7 +20,7 @@ import {
+@@ -20,7 +20,12 @@ import {
  	poseTransform,
  	REST_TRANSFORM,
  } from "./pose";
 -import { takeTurn, useStageWaiting } from "./stage";
-+import { pageEnterFrom, takeTurn, useStageWaiting } from "./stage";
++import {
++	isEntering,
++	pageEnterFrom,
++	takeTurn,
++	useStageWaiting,
++} from "./stage";
  import { useMotionTier } from "./useMotionTier";
  import { MINIMAL_FADE, verbMotion } from "./verbs";
  import { arriveAt, endTravel } from "./viewTravel";
-@@ -66,7 +66,10 @@ function playRest(
+@@ -66,7 +71,10 @@ function playRest(
  	}
  	const preset =
  		variant === "admin" ? motionPresets.pageAdmin : motionPresets.pageStudent;
@@ -1256,7 +1276,7 @@ index 0526afe..ddb0ac9 100644
  	const to = preset.animate as Record<string, unknown> & {
  		transition?: object;
  	};
-@@ -96,6 +99,8 @@ function playTurn(el: HTMLElement, animate: Animate, tier: MotionTier) {
+@@ -96,6 +104,8 @@ function playTurn(el: HTMLElement, animate: Animate, tier: MotionTier) {
  		);
  		return;
  	}
@@ -1265,6 +1285,17 @@ index 0526afe..ddb0ac9 100644
  	const release = motionBudget.acquireMajor("turn");
  	const turned = (deg: number) =>
  		`perspective(${TURN_PERSPECTIVE}px) rotateY(${deg}deg)`;
+@@ -185,6 +195,10 @@ export function PageStage({
+ 		enter?.();
+ 		const el = scope.current;
+ 		if (!el) return;
++		if (isEntering()) {
++			endTravel();
++			return;
++		}
+ 		if (takeTurn()) {
+ 			endTravel();
+ 			playTurn(el, animate, t);
 diff --git a/src/lib/motion/Surface.tsx b/src/lib/motion/Surface.tsx
 index 22470b5..2a2298b 100644
 --- a/src/lib/motion/Surface.tsx
@@ -1904,10 +1935,10 @@ index 0586399..0389535 100644
  
  type SpringSpec = { type: "spring"; visualDuration: number; bounce: number };
 diff --git a/src/lib/motion/stage.ts b/src/lib/motion/stage.ts
-index a1f9954..5a58b3a 100644
+index a1f9954..1b2727e 100644
 --- a/src/lib/motion/stage.ts
 +++ b/src/lib/motion/stage.ts
-@@ -30,6 +30,26 @@ export function requestTurn(
+@@ -30,6 +30,38 @@ export function requestTurn(
  	return true;
  }
  
@@ -1920,6 +1951,18 @@ index a1f9954..5a58b3a 100644
 +		change();
 +	} finally {
 +		enterDelay = 0;
++	}
++}
++
++/** 新页面怎么出现已经有人在管（从按下的地方长出来）：页面层这一次不再自己进入。 */
++let entering = false;
++export const isEntering = () => entering;
++export function withOwnEnter(change: () => void) {
++	entering = true;
++	try {
++		change();
++	} finally {
++		entering = false;
 +	}
 +}
 +

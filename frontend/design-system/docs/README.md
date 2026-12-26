@@ -4,10 +4,11 @@
 
 | 想知道 | 看哪里 |
 | --- | --- |
+| **做一件新的作品，从哪里开始想。先看这一篇** | `design.md` |
 | 有哪些颜色、间距、圆角、时长，各用在哪 | `tokens.json`，每个都写了用途和能放在哪些底色上 |
 | 什么时候动、怎么动、动多久 | `motion.md` |
 | 什么时候该加容器、AI 输出怎么排、交互怎么做 | `container-rules.md` |
-| 首页、答题、内容页、幻灯片怎么排版 | `components/PageLayout/README.md`，以及 `QuizLayout`、`ListLayout`、`SlideLayout` |
+| 首页、答题、内容页、幻灯片的示例排版（是示例，不是必须照用的版式） | `components/PageLayout/README.md`，以及 `QuizLayout`、`ListLayout`、`SlideLayout` |
 | 某个组件怎么用 | `components/〈组件名〉/README.md` |
 | 每个组件和函数的参数类型 | `components/index.d.ts` |
 | 标志和背景图怎么用 | `assets/Logos/README.md`、`assets/Backgrounds/README.md` |
@@ -40,7 +41,7 @@
 </main>
 ```
 
-首页、落地页、海报从 `.field` 开始，见 `PageLayout`；内容页从 `<main class="page">` 开始，见 `ListLayout`。字体随 `tokens.css` 加载，按用到的字分片下载，`fonts/` 要和它放在一起。等宽字体 LXGW WenKai Mono 不附带，没装时代码用系统的等宽字体。标题用 `.h1` 到 `.h6`，学生端舞台用 `.stage-head`、`.stage-lead`、`.stage-note`。字号类名和 `--text-h1` 这类变量都在 `bundle.css` 里，窄屏会自动变小；自己写样式时用变量，不写死字号。
+先按 `design.md` 想出画面，再来挑零件。产品界面里的首页可以从 `.field` 开始，见 `PageLayout`；内容页从 `<main class="page" data-light>` 开始，见 `ListLayout`。海报、落地页自己构图。字体随 `tokens.css` 加载，按用到的字分片下载，`fonts/` 要和它放在一起。等宽字体 LXGW WenKai Mono 不附带，没装时代码用系统的等宽字体。标题用 `.h1` 到 `.h6`，学生端舞台用 `.stage-head`、`.stage-lead`、`.stage-note`。字号类名和 `--text-h1` 这类变量都在 `bundle.css` 里，窄屏会自动变小；自己写样式时用变量，不写死字号。
 
 **2. 有交互的独立页面，不用 React 写界面**
 
@@ -70,6 +71,10 @@
 | `writeText(段落, { delay, signal })` | AI 写的正文在原处一行行写出来。`delay` 的单位是毫秒 |
 | `deliver(元素, AI 角色, 页面)` `takeBack(元素, AI 角色)` | 结果从 AI 身上长出来，再收回去 |
 | `wavePage({ from, swap, stage, signal })` | 浪从提交处涌出，整页换成下一页，只给里程碑。浪涌出前可以用 `signal` 撤回 |
+| `openPage({ from, title, swap })` `closePage({ to, title, swap })` | 从按下的那一行、那个按钮长成整页，再缩回去。进课程、进测验用它，见 `PageOpen` |
+| `followTo(元素)` | 页面跟到正在写的那一处；已经看得见就不动，人自己滚了就让开 |
+| `fillRing(进度环, 0 到 1)` | 小节进度环填到哪里；到 1 时变绿、涨一下。环写 `<span class="step-ring">` |
+| `sprout(站点)` | 学完的那一站长出一片叶子 |
 | `moveAlong(元素, 0 到 20 的站点, { onNear })` | AI 角色沿着弧线走到那一站；快到时调用 `onNear` |
 | `easeHeight(找到元素的函数, 改动函数, { page })` | 换内容后高矮不一样，高度走过去，下面的跟着走；写了 `page` 就同时回到页面顶上 |
 | `turnPage(页面, 改动函数)` | 旧页绕左边翻过去，只给幻灯片换章 |
@@ -97,7 +102,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
 
 **4. 幻灯片**
 
-画布 1920×1080，每页一个 `.slide`，封面、弧线、大数字、讲图、结尾的字号已经定好。放映用 `OneTree.deck`，写法见 `SlideLayout`。停下来时每一页都要完整，截图和导出不能缺内容。
+画布 1920×1080，每页一个 `.slide`。先按 `design.md` 想出每一页的画面，再看 `SlideLayout` 里有没有能用的零件。放映用 `OneTree.deck`，写法见 `SlideLayout`。停下来时每一页都要完整，截图和导出不能缺内容。
 
 ## 不可违反的红线
 
@@ -128,6 +133,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
 - **弧线有含义**：线上的点必须是真的步骤、章节、题目或并列的几件事，不能只当装饰。
 - **金色**：只表示学完、全对。
 - **大小要拉开**：首屏标题用 `.field-title`（手机 44px，宽屏到 128px），说明用 `.field-lead`（手机 18px，宽屏 22px），中间不放别的字号。一屏一个主角，其他都比它安静。
+- **光**：内容页也有一处光。给 `<main>` 写 `data-light`，光从右上来；AI 或主要的内容在别处时写 `data-light="left"` 或 `"bottom"`。
 - **纸面**：`color-background` 为底，`color-surface`、`color-surface-raised` 给卡片和主面板。
 - **深墨**：没有 `.field` 的页面，用一块 `.brand-ink` 放现在要做的那件事，每页最多一块；其余内容直接写在暖纸上。
 - **一个视图一个工作面**：区块之间用 1px 横向细线 `color-border-subtle`，不再套一层框。

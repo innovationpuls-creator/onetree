@@ -34,7 +34,6 @@ export { Dialog } from "../../src/components/ui/Dialog";
 export { Drawer } from "../../src/components/ui/Drawer";
 export { FeedbackState } from "../../src/components/ui/FeedbackState";
 export { ProgressRing } from "../../src/components/ui/ProgressRing";
-export { SlideToSubmit } from "../../src/components/ui/SlideToSubmit";
 export { StatFigures } from "../../src/components/ui/StatFigures";
 export { StatusBadge } from "../../src/components/ui/StatusBadge";
 export { Tabs } from "../../src/components/ui/Tabs";
@@ -75,6 +74,7 @@ export {
 } from "../../src/styles/motion-tokens";
 export { lastCause } from "./cause";
 export { type GrowStep, GrowSteps } from "./GrowSteps";
+export { fillRing, followTo, sprout } from "./journey";
 export {
 	deck,
 	easeHeight,
@@ -87,6 +87,7 @@ export {
 } from "./kit";
 export { Menu } from "./Menu";
 export { openDialog } from "./openDialog";
+export { closePage, openPage } from "./openPage";
 export { play, stagger } from "./play";
 export { Reveal } from "./Reveal";
 export {
@@ -97,6 +98,9 @@ export {
 	takeBack,
 	writeText,
 } from "./relay";
+export { SlideToSubmit } from "./SlideToSubmit";
+export { StageNav } from "./StageNav";
+export { StepRing } from "./StepRing";
 export { Surface } from "./Surface";
 export { wavePage } from "./wave";
 

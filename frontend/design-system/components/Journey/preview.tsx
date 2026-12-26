@@ -2,6 +2,7 @@
 import {
 	Button,
 	deliver,
+	followTo,
 	getMotionTier,
 	Mascot,
 	moveAlong,
@@ -10,8 +11,11 @@ import {
 	PageStage,
 	play,
 	SlideToSubmit,
+	StageNav,
+	StepRing,
 	Surface,
 	sendTo,
+	sprout,
 	takeBack,
 	wavePage,
 	writeText,
@@ -25,9 +29,6 @@ import {
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
-
-/** 减少动效时直接到位，不替人滑动页面。 */
-const glide = () => (getMotionTier() === "minimal" ? "instant" : "smooth");
 
 /** asking：已经请 AI 换来源，光还在飞，它还没接到。 */
 type Media = "seed" | "asking" | "growing" | "ready" | "failed";
@@ -69,6 +70,20 @@ const ANSWERS = [
 const RIGHT = 1;
 const FAILS_AT = 1;
 const QUIZ = "journey-quiz";
+const STAGES = [
+	{ value: "learn", label: "学习" },
+	{ value: "quiz", label: "测验" },
+	{ value: "grown", label: "成长" },
+];
+/** 一节做到哪里了：正文占一小半，视频占剩下的。没找到视频就停在四分之三。 */
+const progressOf = ({ written, media }: Unit) =>
+	media === "ready"
+		? 1
+		: media === "growing" || media === "failed"
+			? 0.75
+			: written
+				? 0.4
+				: 0;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const centre = (el: Element | null | undefined) => {
 	const r = el?.getBoundingClientRect();
@@ -227,7 +242,10 @@ function useGenerate(
 			if (signal.aborted) return;
 			const { written, media } = live.current[i];
 			if (written && media !== "seed") continue;
-			sectionOf(i)?.scrollIntoView({ block: "nearest", behavior: glide() });
+			const here = sectionOf(i);
+			// 页面先跟到这一节，AI 再低头看它。
+			if (here) await followTo(here);
+			if (signal.aborted) return;
 			watch(i);
 			if (!written) {
 				setSaid(`正在写第 ${i + 1} 节。`);
@@ -362,7 +380,31 @@ function useAttention(
 	return look;
 }
 
-function Chapter({ onPass }: { onPass: (from: Element) => void }) {
+/** 本章三节：写到哪里，环填到哪里。 */
+function Steps({ units }: { units: Unit[] }) {
+	return (
+		<ol className="journey-steps" aria-label="本章三节">
+			{units.map((unit) => {
+				const value = progressOf(unit);
+				return (
+					<li key={unit.title}>
+						<StepRing value={value} />
+						{unit.title}
+						<span className="sr-only">{value === 1 ? "，写好了" : ""}</span>
+					</li>
+				);
+			})}
+		</ol>
+	);
+}
+
+function Chapter({
+	onPass,
+	onQuiz,
+}: {
+	onPass: (from: Element) => void;
+	onQuiz: (open: boolean) => void;
+}) {
 	const page = useRef<HTMLElement>(null);
 	const ai = useRef<HTMLDivElement>(null);
 	const head = useRef<HTMLDivElement>(null);
@@ -404,6 +446,7 @@ function Chapter({ onPass }: { onPass: (from: Element) => void }) {
 		setFailures(0);
 		setWhy(false);
 		setQuiz(true);
+		onQuiz(true);
 	};
 	return (
 		<>
@@ -411,7 +454,7 @@ function Chapter({ onPass }: { onPass: (from: Element) => void }) {
 				{said}
 			</p>
 			<PageStage routeKey="chapter">
-				<main ref={page} className="journey">
+				<main ref={page} className="journey" data-light="bottom">
 					<header className="journey-head">
 						<div>
 							<p className="pv-note">高等数学</p>
@@ -435,15 +478,18 @@ function Chapter({ onPass }: { onPass: (from: Element) => void }) {
 							</Button>
 						</div>
 					</header>
-					{units.map((unit, i) => (
-						<Section
-							key={unit.title}
-							unit={unit}
-							index={i}
-							write={write}
-							onRetry={() => retry(i)}
-						/>
-					))}
+					<Steps units={units} />
+					<div className="journey-sections">
+						{units.map((unit, i) => (
+							<Section
+								key={unit.title}
+								unit={unit}
+								index={i}
+								write={write}
+								onRetry={() => retry(i)}
+							/>
+						))}
+					</div>
 					{phase === "ready" && hidden ? (
 						// 消息收起以后，测验放到这一章末尾：读完三节，下一步就在眼前。
 						<Enter
@@ -472,7 +518,7 @@ function Chapter({ onPass }: { onPass: (from: Element) => void }) {
 							const next =
 								page.current?.querySelector<HTMLElement>(".journey-next");
 							next?.querySelector("button")?.focus({ preventScroll: true });
-							next?.scrollIntoView({ block: "nearest", behavior: glide() });
+							if (next) void followTo(next);
 						}}
 					/>
 				) : null}
@@ -489,7 +535,10 @@ function Chapter({ onPass }: { onPass: (from: Element) => void }) {
 				open={quiz}
 				origin={QUIZ}
 				title="章节测验"
-				onClose={() => setQuiz(false)}
+				onClose={() => {
+					setQuiz(false);
+					onQuiz(false);
+				}}
 				busy={locked}
 				footer={
 					<SlideToSubmit
@@ -561,6 +610,11 @@ function Done({ onAgain }: { onAgain: () => void }) {
 			});
 			await wait(160);
 			if (live && !near) setNow(null);
+			// 角色一让开，学完的那一站就长出一片叶子。
+			const station = walker.current?.parentElement?.querySelector<HTMLElement>(
+				'.field-path > [data-at="9"]',
+			);
+			if (live && station) void sprout(station);
 			await arrived;
 			if (live) setSpoken(true);
 		};
@@ -602,6 +656,7 @@ function Done({ onAgain }: { onAgain: () => void }) {
 							))}
 						</b>
 						{s.note ? <small>{s.note}</small> : null}
+						{s.at < 9 ? <i className="field-leaf" aria-hidden="true" /> : null}
 					</li>
 				))}
 			</ol>
@@ -619,8 +674,9 @@ function Done({ onAgain }: { onAgain: () => void }) {
 
 export default function Preview() {
 	const [page, setPage] = useState<"chapter" | "done">("chapter");
-	const turn = (from?: Element) =>
-		wavePage({
+	const [stage, setStage] = useState("learn");
+	const turn = async (from?: Element) => {
+		await wavePage({
 			from,
 			swap: () => {
 				flushSync(() => setPage("done"));
@@ -630,19 +686,34 @@ export default function Preview() {
 					?.focus({ preventScroll: true });
 			},
 		});
+		setStage("grown");
+	};
 	// 回到开头没有新的后果：旧页淡掉就好，浪留给学完的那一刻。
 	const again = () => {
 		const back = () => {
-			flushSync(() => setPage("chapter"));
+			flushSync(() => {
+				setPage("chapter");
+				setStage("learn");
+			});
 			document.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
 		};
 		if (getMotionTier() === "full" && "startViewTransition" in document)
 			document.startViewTransition(back);
 		else back();
 	};
-	return page === "chapter" ? (
-		<Chapter onPass={turn} />
-	) : (
-		<Done onAgain={again} />
+	return (
+		<>
+			<div className="journey-nav">
+				<StageNav stages={STAGES} value={stage} ariaLabel="旅程" />
+			</div>
+			{page === "chapter" ? (
+				<Chapter
+					onPass={turn}
+					onQuiz={(open) => setStage(open ? "quiz" : "learn")}
+				/>
+			) : (
+				<Done onAgain={again} />
+			)}
+		</>
 	);
 }

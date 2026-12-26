@@ -8,7 +8,7 @@ import { getMotionTier, motionBudget } from "../../src/lib/motion";
 import { expectLongFrames } from "../../src/lib/motion/environment";
 import { withEnterDelay } from "../../src/lib/motion/stage";
 import { centerOf, lastCause, type Point } from "./cause";
-import { leaning } from "./live";
+import { leaning, pulled } from "./live";
 
 export interface WaveOptions {
 	/** 浪从哪里涌出来；默认是刚才按下的那一点。 */
@@ -267,7 +267,7 @@ export const isGathering = () => current?.gathering() ?? false;
 export const finishWave = () => current?.finish();
 
 /** 不能放浪的时候：直接换好，淡入 120ms。 */
-async function plain(swap: () => void) {
+export async function plain(swap: () => void) {
 	const root = document.documentElement;
 	root.setAttribute("data-wave", "");
 	try {
@@ -298,7 +298,7 @@ function freeze(except: Element) {
 }
 
 /** 默认陷下去的部分：提交处所在的浮层，和页面内容。`.field` 的弧线不动，只动它的文字。 */
-function sinkingOf(from: WaveOptions["from"]) {
+export function sinkingOf(from: WaveOptions["from"]) {
 	const layer = from instanceof Element ? from.closest(".ot-surface") : null;
 	const main = document.querySelector("main");
 	const body = main?.classList.contains("field")
@@ -348,9 +348,12 @@ export async function wavePage({ from, swap, stage, signal }: WaveOptions) {
 	const dips = (stage ?? sinkingOf(from)).map((el) => {
 		leaning.get(el)?.stop();
 		const { origin, flat, down } = dip(el, at);
+		// 滑块正拉着它：从被拉住的样子接着陷，支点也不换。
+		const held = pulled.get(el);
+		const start = held ? getComputedStyle(el).transform : flat;
 		const was = el.style.transformOrigin;
-		el.style.transformOrigin = origin;
-		const move = el.animate([{ transform: flat }, { transform: down }], {
+		el.style.transformOrigin = held?.origin ?? origin;
+		const move = el.animate([{ transform: start }, { transform: down }], {
 			duration: GATHER_MS,
 			easing: "cubic-bezier(0.55, 0, 0.75, 0.75)",
 			fill: "forwards",
@@ -358,6 +361,7 @@ export async function wavePage({ from, swap, stage, signal }: WaveOptions) {
 		return () => {
 			move.cancel();
 			el.style.transformOrigin = was;
+			held?.drop();
 		};
 	});
 
