@@ -5,6 +5,7 @@ import pytest
 from app.orchestration.agents.quiz import (
     normalize_grading_result,
     normalize_quiz_questions,
+    validate_generated_quiz,
 )
 
 
@@ -103,3 +104,186 @@ def test_normalize_quiz_questions_with_various_options() -> None:
         {"option_id": "B", "text": "选项B"},
         {"option_id": "C", "text": "选项C"},
     ]
+
+
+@pytest.mark.parametrize(
+    "bad_points", [True, False, 30.5, 30.0, "30", "30.5", -5, None]
+)
+def test_normalize_quiz_questions_rejects_non_integer_or_negative_points(
+    bad_points: object,
+) -> None:
+    with pytest.raises(ValueError, match="分值"):
+        normalize_quiz_questions(
+            [
+                {
+                    "question_id": "q1",
+                    "type": "short_answer",
+                    "prompt": "解释",
+                    "points": bad_points,
+                }
+            ]
+        )
+
+
+def test_validate_generated_quiz_enforces_points_sum_and_unique_ids() -> None:
+    base = [
+        {
+            "question_id": "q1",
+            "type": "single_choice",
+            "prompt": "题1",
+            "options": [{"option_id": "A", "text": "甲"}],
+            "correct_option_id": "A",
+            "points": 30,
+        },
+        {
+            "question_id": "q2",
+            "type": "short_answer",
+            "prompt": "题2",
+            "points": 35,
+        },
+        {
+            "question_id": "q3",
+            "type": "short_answer",
+            "prompt": "题3",
+            "points": 35,
+        },
+    ]
+    assert len(validate_generated_quiz(base)) == 3
+
+    with pytest.raises(ValueError, match="100"):
+        validate_generated_quiz([{**base[0], "points": 20}, base[1], base[2]])
+
+    with pytest.raises(ValueError, match="100"):
+        validate_generated_quiz(
+            [
+                {**base[0], "points": 0},
+                {**base[1], "points": 50},
+                {**base[2], "points": 50},
+            ]
+        )
+
+    with pytest.raises(ValueError, match="重复"):
+        validate_generated_quiz([base[0], base[1], {**base[2], "question_id": "q2"}])
+
+
+@pytest.mark.parametrize(
+    "bad_score", [True, False, -1, 101, 70.5, 70.0, "70", "70.5", None]
+)
+def test_normalize_grading_result_rejects_invalid_scores_without_clamping(
+    bad_score: object,
+) -> None:
+    with pytest.raises(ValueError, match="判题分数"):
+        normalize_grading_result({"score": bad_score})
+
+
+@pytest.mark.parametrize("score", [0, 100])
+def test_normalize_grading_result_accepts_boundary_scores(score: int) -> None:
+    result = normalize_grading_result({"score": score})
+    assert result["score"] == score
+    assert result["passed"] is (score > 70)
+
+
+def test_normalize_grading_result_validates_items_against_questions() -> None:
+    questions = [
+        {"question_id": "q1", "points": 30},
+        {"question_id": "q2", "points": 70},
+    ]
+    valid = normalize_grading_result(
+        {
+            "score": 80,
+            "question_results": [
+                {"question_id": "q1", "score": 30, "max_score": 30},
+                {"question_id": "q2", "score": 50, "max_score": 70},
+            ],
+        },
+        questions=questions,
+    )
+    assert valid["score"] == 80
+
+    # Boolean / decimal / out-of-bounds item score
+    for bad in (True, False, 30.5, -1, 31):
+        with pytest.raises(ValueError):
+            normalize_grading_result(
+                {
+                    "score": 50,
+                    "question_results": [
+                        {"question_id": "q1", "score": bad, "max_score": 30},
+                        {"question_id": "q2", "score": 50, "max_score": 70},
+                    ],
+                },
+                questions=questions,
+            )
+
+    # Sum mismatch
+    with pytest.raises(ValueError, match="一致"):
+        normalize_grading_result(
+            {
+                "score": 79,
+                "question_results": [
+                    {"question_id": "q1", "score": 30, "max_score": 30},
+                    {"question_id": "q2", "score": 50, "max_score": 70},
+                ],
+            },
+            questions=questions,
+        )
+
+    # Unknown / missing / duplicate question ID and mismatched max_score
+    with pytest.raises(ValueError):
+        normalize_grading_result(
+            {
+                "score": 30,
+                "question_results": [
+                    {"question_id": "q1", "score": 30, "max_score": 30},
+                    {"question_id": "q9", "score": 0, "max_score": 70},
+                ],
+            },
+            questions=questions,
+        )
+    with pytest.raises(ValueError):
+        normalize_grading_result(
+            {
+                "score": 30,
+                "question_results": [
+                    {"question_id": "q1", "score": 30, "max_score": 30},
+                ],
+            },
+            questions=questions,
+        )
+    with pytest.raises(ValueError):
+        normalize_grading_result(
+            {
+                "score": 80,
+                "question_results": [
+                    {"question_id": "q1", "score": 30, "max_score": 40},
+                    {"question_id": "q2", "score": 50, "max_score": 70},
+                ],
+            },
+            questions=questions,
+        )
+    with pytest.raises(ValueError):
+        normalize_grading_result(
+            {
+                "score": 80,
+                "question_results": [
+                    {"question_id": "q1", "score": 30, "max_score": 30},
+                    {"question_id": "q1", "score": 50, "max_score": 30},
+                ],
+            },
+            questions=questions,
+        )
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"question_id": "q1", "score": True, "max_score": 30},
+        {"question_id": "q1", "score": 12.5, "max_score": 30},
+        {"question_id": "q1", "score": -1, "max_score": 30},
+        {"question_id": "q1", "score": 31, "max_score": 30},
+        {"question_id": "q1", "score": 10, "max_score": False},
+        {"question_id": "q1", "score": 10, "max_score": 101},
+    ],
+)
+def test_normalize_grading_result_validates_unanchored_items(item: dict) -> None:
+    with pytest.raises(ValueError):
+        normalize_grading_result({"score": 10, "question_results": [item]})
