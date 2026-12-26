@@ -2,8 +2,13 @@
 
 The gateway renews the lease every 30 seconds while the run is alive. A run that
 dies (gateway crash or redeploy) stops renewing, so the chapter frees itself after
-``LEASE_TTL_SECONDS`` instead of staying locked. Renew and release must present the
-lease id handed out at start, so a stale run can never touch a newer run's lease.
+``LEASE_TTL_SECONDS`` instead of staying locked. Renew, section writes, and release
+must present the lease id handed out at start, so a stale run can never overwrite a
+newer run's output or touch its lease.
+
+Note: ``_RUNNING`` lives in single-process memory. Lease enforcement assumes a
+single backend worker process; multi-worker or multi-replica deployments need a
+database-backed lease.
 """
 
 from __future__ import annotations
@@ -19,6 +24,11 @@ LEASE_TTL_SECONDS = 120
 BUSY_MESSAGE = (
     "这一章正在生成中，请等它完成后再试；如果生成意外中断，约 2 分钟后可以重新发起。"
 )
+LEASE_LOST_MESSAGE = "这一章的生成租约已失效或已被其他任务接管，本次写入已拒绝。"
+
+
+class ChapterLeaseLostError(RuntimeError):
+    """Raised when a run tries to persist chapter output without an active lease."""
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,37 @@ class CourseGenerationStatus:
 
 _LOCK = Lock()
 _RUNNING: dict[tuple[str, str, str], CourseGenerationStatus] = {}
+
+
+def _is_active_lease(
+    running: CourseGenerationStatus | None, lease_id: str, now: float
+) -> bool:
+    return (
+        bool(lease_id)
+        and running is not None
+        and running.lease_id == lease_id
+        and not running.expired(now)
+    )
+
+
+def has_active_course_generation_lease(
+    user_uid: str, course_node_id: str, chapter_section_id: str, lease_id: str
+) -> bool:
+    """True only when this exact lease exists and has not expired."""
+    key = (user_uid, course_node_id, chapter_section_id)
+    now = time.monotonic()
+    with _LOCK:
+        return _is_active_lease(_RUNNING.get(key), lease_id, now)
+
+
+def assert_course_generation_lease(
+    user_uid: str, course_node_id: str, chapter_section_id: str, lease_id: str
+) -> None:
+    """Require an active matching lease; raises ``ChapterLeaseLostError`` otherwise."""
+    if not has_active_course_generation_lease(
+        user_uid, course_node_id, chapter_section_id, lease_id
+    ):
+        raise ChapterLeaseLostError(LEASE_LOST_MESSAGE)
 
 
 def start_course_generation(
@@ -69,7 +110,8 @@ def renew_course_generation(
     now = time.monotonic()
     with _LOCK:
         running = _RUNNING.get(key)
-        if running is not None and running.lease_id == lease_id:
+        if _is_active_lease(running, lease_id, now):
+            assert running is not None
             _RUNNING[key] = replace(running, renewed_at=now)
             return True
         if running is not None and not running.expired(now):
@@ -88,11 +130,11 @@ def renew_course_generation(
 def finish_course_generation(
     user_uid: str, course_node_id: str, chapter_section_id: str, lease_id: str
 ) -> bool:
-    """Release the lease if it is still this run's; ``False`` when it was not."""
+    """Release the lease if it is still active and this run's; ``False`` otherwise."""
     key = (user_uid, course_node_id, chapter_section_id)
+    now = time.monotonic()
     with _LOCK:
-        running = _RUNNING.get(key)
-        if running is None or running.lease_id != lease_id:
+        if not _is_active_lease(_RUNNING.get(key), lease_id, now):
             return False
         del _RUNNING[key]
     return True

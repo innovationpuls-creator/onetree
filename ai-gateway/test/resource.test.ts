@@ -83,6 +83,8 @@ describe("AC-1 one subgraph for both entries", () => {
 		expect(completed(res)).toBe("本章教学内容已生成。");
 		expect(h.backend.turns).toHaveLength(1);
 		expect(h.backend.resource.saves.filter((s) => s.phase === "compose")).toHaveLength(3);
+		expect(h.backend.resource.saves.length).toBeGreaterThan(0);
+		expect(h.backend.resource.saves.every((s) => s.chapterId === "1" && s.leaseId === "lease-1")).toBe(true);
 	});
 
 	it("natural language reaches the same node through the supervisor tool", async () => {
@@ -175,6 +177,8 @@ describe("AC-4 video degradation", () => {
 		expect(res.frames.some((f) => f.event === "error")).toBe(false);
 		expect(completed(res)).toBe("本章教学内容已生成。");
 		expect(h.backend.resource.saves.filter((s) => s.phase === "compose")).toHaveLength(3);
+		expect(h.backend.resource.saves.length).toBeGreaterThan(0);
+		expect(h.backend.resource.saves.every((s) => s.chapterId === "1" && s.leaseId === "lease-1")).toBe(true);
 	});
 
 	it("an exploding video source degrades the same way", async () => {
@@ -444,6 +448,51 @@ describe("AC-6 chapter lock", () => {
 			expect(h.backend.resource.saves.filter((s) => s.phase === "compose")).toHaveLength(0);
 			expect(h.backend.resource.finishes).toHaveLength(1);
 		});
+	});
+
+	it.each([
+		{
+			name: "markdown save",
+			conflict: { sectionId: "1.1", phase: "markdown" as const },
+			badMarkdown: 0,
+			mustHave: [] as string[],
+			mustNotHave: ["markdown", "video", "animation", "compose"],
+		},
+		{
+			name: "video save",
+			conflict: { sectionId: "1.1", phase: "video" as const },
+			badMarkdown: 0,
+			mustHave: ["markdown"],
+			mustNotHave: ["video", "compose"],
+		},
+		{
+			name: "compose save",
+			conflict: { sectionId: "1.1", phase: "compose" as const },
+			badMarkdown: 0,
+			mustHave: ["markdown", "video", "animation"],
+			mustNotHave: ["compose"],
+		},
+		{
+			name: "failure save",
+			conflict: { sectionId: "1.1", phase: "markdown" as const, onFailure: true },
+			badMarkdown: 10,
+			mustHave: [] as string[],
+			mustNotHave: ["markdown", "video", "animation", "compose"],
+		},
+	])("aborts cleanly on 409 conflict during $name without retrying or overwriting", async ({ conflict, badMarkdown, mustHave, mustNotHave }) => {
+		const sessionId = `r6conflict-${conflict.phase}-${conflict.onFailure ? "fail" : "ok"}`;
+		setup(sessionId);
+		scriptModel({ badMarkdownFirst: badMarkdown });
+		h.backend.resource.sections = ["1.1"];
+		h.backend.resource.saveConflictOf = conflict;
+		const res = await h.send(sessionId, BUTTON());
+		expect(res.frames.find((f) => f.event === "error")?.data).toMatchObject({ message: LEASE_LOST_TEXT });
+		expect(res.frames.some((f) => f.data.label === "自动重试")).toBe(false);
+		expect(h.backend.resource.saves.filter((s) => s.failure)).toHaveLength(0);
+		const savedPhases = h.backend.resource.saves.map((s) => s.phase);
+		for (const phase of mustHave) expect(savedPhases).toContain(phase);
+		for (const phase of mustNotHave) expect(savedPhases).not.toContain(phase);
+		expect(h.backend.resource.finishes).toEqual([{ chapterId: "1", succeeded: [], leaseId: "lease-1" }]);
 	});
 
 	it("gate refusals are plain replies, not errors, and take no lock", async () => {
