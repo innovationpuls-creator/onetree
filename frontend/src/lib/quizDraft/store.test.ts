@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it } from "vitest";
 import {
+	clearPendingSubmission,
 	DraftConflict,
 	type DraftScope,
 	deleteDraft,
@@ -116,5 +117,56 @@ describe("native IndexedDB quiz drafts", () => {
 		);
 		expect(raw.image_type).toBe("image/png");
 		expect("blob" in raw).toBe(false);
+	});
+	it("clears only matching pending submission on explicit rejection while preserving answers and selection", async () => {
+		const id = scope("clear-pending");
+		const image = {
+			file_name: "answer.png",
+			data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+		};
+		const pending = {
+			client_submission_id: "rejected-1",
+			quiz_version: "v1",
+			answers: { choice: "A", photo: image },
+		};
+		const first = await writeDraft(
+			{
+				...record(id, { choice: "A", photo: image }),
+				selectedQuestionId: "photo",
+				pending,
+			},
+			0,
+		);
+		// Wrong submission id or stale revision must fail without clearing pending.
+		await expect(
+			clearPendingSubmission(id, "other-submission", first.revision),
+		).rejects.toBeInstanceOf(DraftConflict);
+		await expect(
+			clearPendingSubmission(id, "rejected-1", first.revision - 1),
+		).rejects.toBeInstanceOf(DraftConflict);
+		expect((await readDraft(id)).draft?.pending).toEqual(pending);
+
+		const cleared = await clearPendingSubmission(
+			id,
+			"rejected-1",
+			first.revision,
+		);
+		expect(cleared).toEqual({
+			...first,
+			revision: first.revision + 1,
+			pending: null,
+		});
+		const reloaded = (await readDraft(id)).draft;
+		expect(reloaded?.pending).toBeNull();
+		expect(reloaded?.answers).toEqual({ choice: "A", photo: image });
+		expect(reloaded?.selectedQuestionId).toBe("photo");
+
+		// Calling again when already cleared is an idempotent no-op.
+		expect(
+			await clearPendingSubmission(id, "rejected-1", first.revision + 1),
+		).toEqual(reloaded);
+		expect(
+			await clearPendingSubmission(scope("missing-clear"), "rejected-1", 0),
+		).toBeNull();
 	});
 });
