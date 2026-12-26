@@ -59,6 +59,23 @@ const clean = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? v as Record<string, unknown> : {});
 
+const STRICT_NON_NEGATIVE_INT = /^\d+$/;
+
+/** Strictly parse a non-negative safe integer from a digit-only string or integer number. */
+function parseStrictInt(value: unknown): number | null {
+	if (typeof value === "number") {
+		if (!Number.isSafeInteger(value) || value < 0) return null;
+		return value === 0 ? 0 : value;
+	}
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (!STRICT_NON_NEGATIVE_INT.test(trimmed)) return null;
+		const parsed = Number(trimmed);
+		return Number.isSafeInteger(parsed) ? parsed : null;
+	}
+	return null;
+}
+
 function normalizeQuestion(raw: unknown, index: number): QuizQuestion {
 	const item = record(raw);
 	const type = clean(item.type) as QuizQuestion["type"];
@@ -67,7 +84,7 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion {
 		.map((o) => ({ option_id: clean(o.option_id).toUpperCase(), text: clean(o.text) }))
 		.filter((o: { option_id: string; text: string }) => o.option_id && o.text);
 	const source = clean(item.source_section_id);
-	const points = Number.parseInt(String(item.points ?? ""), 10);
+	const points = parseStrictInt(item.points);
 	return {
 		question_id: `q${index + 1}`,
 		type,
@@ -76,7 +93,7 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion {
 		correct_option_id: clean(item.correct_option_id).toUpperCase(),
 		starter_code: clean(item.starter_code),
 		image_prompt: clean(item.image_prompt),
-		points: Number.isFinite(points) ? points : 0,
+		points: points ?? 0,
 		...(source && { source_section_id: source }),
 		knowledge_point_ids: (Array.isArray(item.knowledge_point_ids) ? item.knowledge_point_ids : []).map(clean).filter(Boolean),
 	};
@@ -98,7 +115,7 @@ export function validateQuiz(
 	}
 	if (questions.some((q) => !q.prompt)) issues.push("题干不能为空");
 	const total = questions.reduce((sum, q) => sum + q.points, 0);
-	if (total !== 100 || questions.some((q) => q.points <= 0)) issues.push(`三题分值之和必须严格等于 100（当前 ${total}）`);
+	if (total !== 100 || questions.some((q) => q.points <= 0)) issues.push(`三题分值须为正整数且之和严格等于 100（当前 ${total}）`);
 	for (const q of questions) {
 		if (allowedSections.length > 0 && !allowedSections.includes(q.source_section_id ?? "")) {
 			issues.push(`${q.question_id} 的 source_section_id 必须取自小节材料`);
@@ -243,8 +260,8 @@ async function gradeOneWithModel(
 		description: `提交该题得分（0 到 ${q.points} 的整数，以字符串给出）与中文评语。`,
 		parameters: GRADE_SCHEMA,
 		async execute(_id, params) {
-			const n = Number.parseInt(String(params?.score ?? ""), 10);
-			if (!Number.isFinite(n) || n < 0 || n > q.points) {
+			const n = parseStrictInt(params?.score);
+			if (n === null || n > q.points) {
 				return text(`score 必须是 0 到 ${q.points} 的整数，请重新提交。`, { isError: true });
 			}
 			graded = { score: n, feedback: clean(params?.feedback) || "已评分。" };

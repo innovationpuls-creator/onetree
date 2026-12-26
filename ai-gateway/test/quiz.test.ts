@@ -52,3 +52,57 @@ it("grades only the non-empty short answer using the text model", async () => {
 		imageDataUrl: undefined,
 	}));
 });
+
+it.each(["30.5", "30abc", "30e1", " 30.0", 30.5, true, "", "-5"])(
+	"rejects invalid question points value %j",
+	(badPoints) => {
+		const other = { ...short, points: 50 };
+		expect(validateQuiz([{ ...choice, points: badPoints }, other, other], []).ok).toBe(false);
+		expect(validateQuiz([{ ...choice, points: badPoints }, short, short], []).ok).toBe(false);
+	},
+);
+
+it("accepts valid integer string and number question points", () => {
+	const verdict = validateQuiz([{ ...choice, points: "30" }, { ...short, points: 35 }, { ...short, points: "35" }], []);
+	expect(verdict.ok).toBe(true);
+	if (!verdict.ok) throw new Error(verdict.issues.join("，"));
+	expect(verdict.questions.map((q) => q.points)).toEqual([30, 35, 35]);
+});
+
+it.each(["15.9", "15/20", "15分", "1e1", 15.5, "-1", "36", true, ""])(
+	"rejects invalid grading score value %j",
+	async (badScore) => {
+		const verdict = validateQuiz(quiz, []);
+		if (!verdict.ok) throw new Error(verdict.issues.join("，"));
+		let rejected: boolean | undefined;
+		vi.mocked(runAgent).mockImplementation(async ({ tools }) => {
+			const res = await tools[0]!.execute("grade-bad", { score: badScore, feedback: "test" });
+			rejected = res.isError;
+			await tools[0]!.execute("grade-ok", { score: "20", feedback: "ok" });
+			return { text: "" };
+		});
+		const result = await gradeQuiz(runtime, {
+			user_uid: "student",
+			questions: verdict.questions,
+			answers: { q1: "A", q2: "作答内容", q3: "" },
+		});
+		expect(rejected).toBe(true);
+		expect(result.question_results[1]?.score).toBe(20);
+	},
+);
+
+it.each(["0", "35"])("accepts boundary integer grading score %j", async (validScore) => {
+	const verdict = validateQuiz(quiz, []);
+	if (!verdict.ok) throw new Error(verdict.issues.join("，"));
+	vi.mocked(runAgent).mockImplementation(async ({ tools }) => {
+		const res = await tools[0]!.execute("grade", { score: validScore, feedback: "ok" });
+		expect(res.isError).toBeUndefined();
+		return { text: "" };
+	});
+	const result = await gradeQuiz(runtime, {
+		user_uid: "student",
+		questions: verdict.questions,
+		answers: { q1: "A", q2: "作答内容", q3: "" },
+	});
+	expect(result.question_results[1]?.score).toBe(Number(validScore));
+});

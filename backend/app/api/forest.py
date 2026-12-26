@@ -84,7 +84,7 @@ async def grade_quiz_answers(uid: str, questions: list, answers: dict) -> dict:
         },
     )
     try:
-        return normalize_grading_result(result)
+        return normalize_grading_result(result, questions=questions)
     except ValueError as exc:
         raise HTTPException(
             status_code=502, detail="判题结果不合规，请稍后重试"

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeGuard
 
 from app.core.quiz_policy import PASSING_SCORE, is_passing_score
 
@@ -10,6 +10,10 @@ SUPPORTED_QUESTION_TYPES = {"single_choice", "code", "image_upload", "short_answ
 
 def _clean_text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def _is_strict_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _normalize_options(options_raw: object) -> list[dict[str, str]]:  # noqa: C901
@@ -74,6 +78,8 @@ def normalize_quiz_questions(value: object) -> list[dict[str, Any]]:
         if not prompt:
             raise ValueError("题干不能为空")
         points = item.get("points")
+        if not _is_strict_int(points) or points < 0:
+            raise ValueError("题目分值必须是非负整数")
 
         correct_val = _clean_text(item.get("correct_option_id")).strip()
         if (
@@ -101,7 +107,7 @@ def normalize_quiz_questions(value: object) -> list[dict[str, Any]]:
                 "correct_option_id": correct_option_id,
                 "starter_code": _clean_text(item.get("starter_code")),
                 "image_prompt": _clean_text(item.get("image_prompt")),
-                "points": int(points) if isinstance(points, int) else 0,
+                "points": points,
                 "knowledge_point_ids": knowledge_point_ids,
                 **(
                     {"source_section_id": source_section_id}
@@ -131,22 +137,113 @@ def validate_generated_quiz(
     questions = normalize_quiz_questions(value)
     if len(questions) != 3 or sum(q["type"] == "single_choice" for q in questions) != 1:
         raise ValueError("测验必须包含 1 道单选和 2 道非单选题")
+    if (
+        any(q["points"] <= 0 for q in questions)
+        or sum(q["points"] for q in questions) != 100
+    ):
+        raise ValueError("三题分值须为正整数且之和严格等于 100")
+    if len({q["question_id"] for q in questions}) != len(questions):
+        raise ValueError("题目 ID 不能重复")
     if any(q["type"] == "code" and not q["starter_code"] for q in questions):
         raise ValueError("代码题必须提供 starter_code")
     validate_quiz_code_evidence(questions, code_sections or set())
     return questions
 
 
-def normalize_grading_result(value: object) -> dict[str, Any]:
+def _expected_question_points(questions: list[dict[str, Any]]) -> dict[str, int]:
+    expected: dict[str, int] = {}
+    for question in questions:
+        if not isinstance(question, dict):
+            raise ValueError("题目格式不正确")
+        qid = _clean_text(question.get("question_id"))
+        points = question.get("points")
+        if not qid or qid in expected:
+            raise ValueError("题目 ID 无效或重复")
+        if not _is_strict_int(points) or points < 0:
+            raise ValueError("题目分值必须是非负整数")
+        expected[qid] = points
+    return expected
+
+
+def _validate_against_questions(
+    question_results: object, score: int, questions: list[dict[str, Any]]
+) -> list[Any]:
+    expected_points = _expected_question_points(questions)
+    if not isinstance(question_results, list):
+        raise ValueError("判题明细格式不正确")
+    seen: set[str] = set()
+    total = 0
+    for item in question_results:
+        if not isinstance(item, dict):
+            raise ValueError("判题明细格式不正确")
+        qid = _clean_text(item.get("question_id"))
+        if qid not in expected_points or qid in seen:
+            raise ValueError("判题明细题目 ID 不匹配")
+        seen.add(qid)
+        max_points = expected_points[qid]
+        item_score = item.get("score")
+        if not _is_strict_int(item_score) or not 0 <= item_score <= max_points:
+            raise ValueError("单题判题分数无效")
+        item_max = item.get("max_score")
+        if item_max is not None and (
+            not _is_strict_int(item_max) or item_max != max_points
+        ):
+            raise ValueError("单题满分与题目分值不一致")
+        total += item_score
+    if seen != set(expected_points):
+        raise ValueError("判题明细缺少题目")
+    if total != score:
+        raise ValueError("总分与各题得分之和不一致")
+    return question_results
+
+
+def _validate_unanchored_results(question_results: object) -> list[Any]:
+    if not isinstance(question_results, list):
+        return []
+    for item in question_results:
+        if not isinstance(item, dict):
+            continue
+        item_score = item.get("score")
+        item_max = item.get("max_score")
+        if item_score is not None and (
+            not _is_strict_int(item_score) or not 0 <= item_score <= 100
+        ):
+            raise ValueError("单题判题分数无效")
+        if item_max is not None and (
+            not _is_strict_int(item_max) or not 0 <= item_max <= 100
+        ):
+            raise ValueError("单题满分无效")
+        if item_score is not None and item_max is not None and item_score > item_max:
+            raise ValueError("单题判题分数超出满分")
+    return question_results
+
+
+def _validate_question_results(
+    question_results: object,
+    score: int,
+    questions: list[dict[str, Any]] | None,
+) -> list[Any]:
+    if questions:
+        return _validate_against_questions(question_results, score, questions)
+    return _validate_unanchored_results(question_results)
+
+
+def normalize_grading_result(
+    value: object,
+    *,
+    questions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("判题结果格式不正确")
     score_value = value.get("score")
-    if not isinstance(score_value, int):
-        raise ValueError("判题分数缺失")
-    score = max(0, min(100, score_value))
-    question_results = value.get("question_results")
-    if not isinstance(question_results, list):
-        question_results = []
+    if not _is_strict_int(score_value):
+        raise ValueError("判题分数必须是整数")
+    if score_value < 0 or score_value > 100:
+        raise ValueError("判题分数必须在 0 到 100 之间")
+    score = score_value
+    question_results = _validate_question_results(
+        value.get("question_results"), score, questions
+    )
     summary = _clean_text(value.get("summary")) or (
         "已经通过。" if is_passing_score(score) else "建议复习后再试一次。"
     )
