@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
+from pydantic_core import ErrorDetails
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -189,20 +191,19 @@ def import_accounts(
     session: Session, csv_text: str, current_user: User
 ) -> AdminAccountImportResponse:
     reader = csv.DictReader(io.StringIO(csv_text))
-    if reader.fieldnames != CSV_FIELDS:
-        return AdminAccountImportResponse(
-            created=0,
-            updated=0,
-            failed=1,
-            failures=[
-                AdminAccountImportFailure(
-                    row=1,
-                    reason=(
-                        "CSV 表头必须为 "
-                        "username,identifier,password,role,is_active,school,major,class_name"
-                    ),
-                )
-            ],
+    try:
+        fieldnames = reader.fieldnames
+        rows = list(reader)
+    except csv.Error:
+        return _rejected_import(
+            reader.reader.line_num,
+            "CSV 解析失败（单个字段过长或引号未闭合），未导入任何行",
+        )
+    if fieldnames != CSV_FIELDS:
+        return _rejected_import(
+            1,
+            "CSV 表头必须为 "
+            "username,identifier,password,role,is_active,school,major,class_name",
         )
 
     created = 0
@@ -211,7 +212,7 @@ def import_accounts(
     # Duplicate identifiers within the same CSV are rejected after the first
     # succeeded row so a repeated row never silently turns into an update.
     seen_identifiers: set[str] = set()
-    for row_number, row in enumerate(reader, start=2):
+    for row_number, row in enumerate(rows, start=2):
         identifier = (row.get("identifier") or "").strip()
         try:
             outcome = _import_account_row(
@@ -251,6 +252,15 @@ def import_accounts(
     )
 
 
+def _rejected_import(row: int, reason: str) -> AdminAccountImportResponse:
+    return AdminAccountImportResponse(
+        created=0,
+        updated=0,
+        failed=1,
+        failures=[AdminAccountImportFailure(row=row, reason=reason)],
+    )
+
+
 def _import_account_row(
     session: Session,
     row: dict[str, str],
@@ -273,17 +283,36 @@ def _import_account_row(
         raise ValueError("CSV 中 identifier 重复")
 
     existing = find_user(session, identifier)
+    payload = _validated_import_account(
+        username=username,
+        identifier=identifier,
+        password=password,
+        role=role,
+        is_active=is_active,
+        school=school,
+        major=major,
+        class_name=class_name,
+        is_update=existing is not None,
+    )
+
     if existing:
-        _ensure_not_self_lockout(existing, current_user, role, is_active)
-        next_password_hash = hash_password(password) if password else None
+        try:
+            _ensure_not_self_lockout(
+                existing, current_user, payload.role, payload.is_active
+            )
+        except HTTPException as exc:
+            raise ValueError(exc.detail) from exc
+        next_password_hash = (
+            hash_password(payload.password) if payload.password else None
+        )
         try:
             with session.begin_nested():
-                existing.username = username
-                existing.role = role
-                existing.is_active = is_active
-                existing.school = school
-                existing.major = major
-                existing.class_name = class_name
+                existing.username = payload.username
+                existing.role = payload.role
+                existing.is_active = payload.is_active
+                existing.school = payload.school
+                existing.major = payload.major
+                existing.class_name = payload.class_name
                 existing.updated_at = datetime.now(timezone.utc)
                 if next_password_hash is not None:
                     existing.password_hash = next_password_hash
@@ -295,26 +324,68 @@ def _import_account_row(
         seen_identifiers.add(identifier)
         return "updated"
 
-    if not password:
-        raise ValueError("新账号 password 不能为空")
-    password_hash = hash_password(password)
+    password_hash = hash_password(payload.password)
     with session.begin_nested():
         account = User(
             uid=str(uuid4()),
-            username=username,
-            identifier=identifier,
-            role=role,
-            school=school,
-            major=major,
-            class_name=class_name,
+            username=payload.username,
+            identifier=payload.identifier,
+            role=payload.role,
+            school=payload.school,
+            major=payload.major,
+            class_name=payload.class_name,
             provider="password",
             password_hash=password_hash,
-            is_active=is_active,
+            is_active=payload.is_active,
         )
         session.add(account)
         session.flush()
     seen_identifiers.add(identifier)
     return "created"
+
+
+def _validated_import_account(
+    *,
+    username: str,
+    identifier: str,
+    password: str,
+    role: str,
+    is_active: bool,
+    school: str,
+    major: str,
+    class_name: str,
+    is_update: bool,
+) -> AdminAccountCreateRequest | AdminAccountUpdateRequest:
+    request_values = {
+        "username": username,
+        "identifier": identifier,
+        "password": password or None,
+        "role": role,
+        "is_active": is_active,
+        "school": school,
+        "major": major,
+        "class_name": class_name,
+    }
+    if not is_update and not password:
+        raise ValueError("新账号 password 不能为空")
+    try:
+        request_model = (
+            AdminAccountUpdateRequest if is_update else AdminAccountCreateRequest
+        )
+        return request_model.model_validate(request_values)
+    except ValidationError as exc:
+        raise ValueError(
+            "；".join(_validation_reason(error) for error in exc.errors())
+        ) from exc
+
+
+def _validation_reason(error: ErrorDetails) -> str:
+    # 长度错误的默认提示不带列名，管理员无法定位要改哪一格。
+    if error["type"] == "string_too_short":
+        return f"{error['loc'][0]} 至少 {error['ctx']['min_length']} 个字符"
+    if error["type"] == "string_too_long":
+        return f"{error['loc'][0]} 最多 {error['ctx']['max_length']} 个字符"
+    return error["msg"].removeprefix("Value error, ")
 
 
 def export_accounts(session: Session) -> str:
