@@ -329,9 +329,10 @@ jobs:
       - name: Build production-equivalent containers
         uses: docker/bake-action@v5
         with:
+          workdir: deploy
           files: |
-            deploy/compose.production.yml
-            deploy/compose.ci.yml
+            compose.production.yml
+            compose.ci.yml
           targets: |
             backend
             ai-gateway
@@ -390,9 +391,10 @@ jobs:
       - name: Build production-equivalent images
         uses: docker/bake-action@v5
         with:
+          workdir: deploy
           files: |
-            deploy/compose.production.yml
-            deploy/compose.ci.yml
+            compose.production.yml
+            compose.ci.yml
           targets: |
             backend
             ai-gateway
@@ -551,9 +553,10 @@ jobs:
       - name: Build the backend image, which holds the embedding client
         uses: docker/bake-action@v5
         with:
+          workdir: deploy
           files: |
-            deploy/compose.production.yml
-            deploy/compose.ci.yml
+            compose.production.yml
+            compose.ci.yml
           targets: |
             backend
           load: true
