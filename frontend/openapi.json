@@ -3016,6 +3016,12 @@
 			},
 			"Body_upload_admin_textbook_file_api_admin_knowledge_base_uploads_post": {
 				"properties": {
+					"source_id": {
+						"type": "string",
+						"maxLength": 64,
+						"minLength": 1,
+						"title": "Source Id"
+					},
 					"title": {
 						"type": "string",
 						"maxLength": 256,
@@ -3045,7 +3051,7 @@
 					}
 				},
 				"type": "object",
-				"required": ["title", "file"],
+				"required": ["source_id", "title", "file"],
 				"title": "Body_upload_admin_textbook_file_api_admin_knowledge_base_uploads_post"
 			},
 			"BranchCourseNodeRead": {

@@ -1168,6 +1168,8 @@ export interface components {
 		};
 		/** Body_upload_admin_textbook_file_api_admin_knowledge_base_uploads_post */
 		Body_upload_admin_textbook_file_api_admin_knowledge_base_uploads_post: {
+			/** Source Id */
+			source_id: string;
 			/** Title */
 			title: string;
 			/**
