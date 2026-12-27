@@ -41,6 +41,12 @@ export function takeOver(el: HTMLElement): Held | null {
 /** 正在朝 AI 倾的页面。浪要动同一个页面时，先让它回平、还原 transform-origin。 */
 export const leaning = new WeakMap<Element, { stop: () => void }>();
 
+/** 被滑块拉着的表面和页面：浪从这个样子接着蓄力，不先弹回去。 */
+export const pulled = new WeakMap<
+	Element,
+	{ origin: string; drop: () => void }
+>();
+
 /** 把取走的样子写成元素现在的 transform-origin 下的 transform。 */
 export function transformOf(el: HTMLElement, held: Held) {
 	const [x, y] = originOf(el);

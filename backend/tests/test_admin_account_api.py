@@ -1,8 +1,10 @@
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine, select, text
 
+from app.core.security import PASSWORD_BYTE_LIMIT_MESSAGE
 from app.main import create_app
 from app.models import (
     ChapterProgress,
@@ -702,6 +704,136 @@ def test_batch_delete_is_atomic_when_any_account_owns_cultivation_program(
         )
 
 
+@pytest.mark.parametrize(
+    "password",
+    [
+        "汉" * 25,  # 75 UTF-8 bytes
+        "a" * 73,  # 73 UTF-8 bytes
+        "a" + "汉" * 24,  # 73 UTF-8 bytes
+    ],
+)
+def test_admin_create_and_update_reject_password_over_72_utf8_bytes(
+    tmp_path: Path, monkeypatch, password: str
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_bad = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "超长创建",
+            "identifier": "admin-too-long@example.com",
+            "password": password,
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    )
+    assert create_bad.status_code == 422
+    assert PASSWORD_BYTE_LIMIT_MESSAGE in create_bad.text
+
+    created = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "正常账号",
+            "identifier": "admin-update-target@example.com",
+            "password": "initial-password-123",
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    )
+    assert created.status_code == 201
+    uid = created.json()["uid"]
+
+    update_bad = client.put(
+        f"/api/admin/accounts/{uid}",
+        headers=headers,
+        json={
+            "username": "正常账号",
+            "identifier": "admin-update-target@example.com",
+            "password": password,
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    )
+    assert update_bad.status_code == 422
+    assert PASSWORD_BYTE_LIMIT_MESSAGE in update_bad.text
+
+
+def test_admin_create_and_update_accept_72_byte_passwords_and_preserve_on_none(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    cjk_72 = "汉" * 24
+    mixed_72 = "abc" + "汉" * 23
+
+    created = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "边界学生",
+            "identifier": "boundary-admin@example.com",
+            "password": cjk_72,
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "一班",
+        },
+    )
+    assert created.status_code == 201
+    uid = created.json()["uid"]
+    login_token(client, "boundary-admin@example.com", cjk_72)
+
+    # Updating with password=None keeps the existing password hash.
+    kept = client.put(
+        f"/api/admin/accounts/{uid}",
+        headers=headers,
+        json={
+            "username": "边界学生改名",
+            "identifier": "boundary-admin@example.com",
+            "password": None,
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "二班",
+        },
+    )
+    assert kept.status_code == 200
+    login_token(client, "boundary-admin@example.com", cjk_72)
+
+    updated = client.put(
+        f"/api/admin/accounts/{uid}",
+        headers=headers,
+        json={
+            "username": "边界学生改密",
+            "identifier": "boundary-admin@example.com",
+            "password": mixed_72,
+            "role": "student",
+            "is_active": True,
+            "school": "南山大学",
+            "major": "软件工程",
+            "class_name": "二班",
+        },
+    )
+    assert updated.status_code == 200
+    login_token(client, "boundary-admin@example.com", mixed_72)
+
+
 def test_admin_import_failed_update_does_not_mutate_existing_account(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -738,7 +870,7 @@ def test_admin_import_failed_update_does_not_mutate_existing_account(
             before.updated_at,
         )
 
-    overlong_password = "密" * 25  # 75 UTF-8 bytes, rejected by bcrypt 5.x
+    overlong_password = "密" * 25  # 75 UTF-8 bytes, rejected by bcrypt byte limit
     assert len(overlong_password.encode("utf-8")) == 75
     csv_text = (
         "username,identifier,password,role,is_active,school,major,class_name\n"
@@ -760,7 +892,7 @@ def test_admin_import_failed_update_does_not_mutate_existing_account(
     assert len(body["failures"]) == 1
     assert body["failures"][0]["row"] == 3
     assert body["failures"][0]["identifier"] == "import-existing-fail@example.com"
-    assert "72 bytes" in body["failures"][0]["reason"]
+    assert body["failures"][0]["reason"] == PASSWORD_BYTE_LIMIT_MESSAGE
 
     with Session(engine) as session:
         after = session.get(User, created["uid"])

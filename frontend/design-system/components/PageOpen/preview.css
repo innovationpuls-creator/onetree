@@ -1,0 +1,13 @@
+.open-row > :first-child {
+	display: grid;
+	justify-items: start;
+}
+.open-row b {
+	font-size: 1.25rem;
+	font-weight: var(--font-weight-medium);
+}
+.open-head {
+	display: grid;
+	justify-items: start;
+	gap: var(--space-16);
+}
