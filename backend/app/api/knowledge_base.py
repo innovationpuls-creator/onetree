@@ -73,6 +73,10 @@ from app.services.knowledge_base_service import (
     upsert_structured_textbook,
 )
 from app.services.section_index_service import delete_section_index
+from app.services.textbook_upload_storage import (
+    clean_pending_upload,
+    enqueue_deleted_uploads,
+)
 
 SessionDependency = Callable[[], Generator[Session, None, None]]
 MAX_TEXTBOOK_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -861,5 +865,8 @@ def _delete_draft_textbook(
     for section in sections:
         session.delete(section)
     delete_section_index(session, textbook.textbook_id)
+    pending_uploads = enqueue_deleted_uploads(session, textbook)
     session.delete(textbook)
     session.commit()
+    for path in pending_uploads:
+        clean_pending_upload(session, path)

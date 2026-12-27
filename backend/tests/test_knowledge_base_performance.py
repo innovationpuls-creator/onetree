@@ -1,9 +1,9 @@
 """HTTP responsiveness and transaction lifetime contracts for knowledge-base work."""
 
 import asyncio
-import builtins
 import io
 import threading
+from pathlib import Path
 
 import httpx
 import pytest
@@ -17,7 +17,7 @@ from app.api.health import create_health_router
 from app.core.observability import RequestIdMiddleware
 from app.core.security import configure_jwt, create_access_token
 from app.database import build_engine, create_session_dependency
-from app.models import KnowledgeBaseIngestionJob, Textbook, User
+from app.models import KnowledgeBaseIngestionJob, Textbook, TextbookUploadCleanup, User
 from app.services import knowledge_base_service as kb
 from tests.fixtures.knowledge_base import enabled_source
 from tests.postgres import postgresql_test_url
@@ -54,19 +54,30 @@ def http_app(engine, tmp_path, monkeypatch):
     return app, headers
 
 
+def _track_staged_uploads(monkeypatch, wrap_file):
+    original_open = Path.open
+
+    def open_file(path, mode="r", *args, **kwargs):
+        file = original_open(path, mode, *args, **kwargs)
+        if mode == "xb" and path.name.startswith(".uploading-"):
+            return wrap_file(file)
+        return file
+
+    monkeypatch.setattr(Path, "open", open_file)
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 def test_upload_write_does_not_block_loop_and_owns_session(
     http_app, engine, monkeypatch, tmp_path, cancel
 ):
     ready, release = threading.Event(), threading.Event()
-    original_open = builtins.open
     write_threads = []
     files = []
 
     class Writer:
-        def __init__(self, *args, **kwargs):
-            self.file = original_open(*args, **kwargs)
-            files.append(self.file)
+        def __init__(self, file):
+            self.file = file
+            files.append(file)
 
         def __enter__(self):
             return self
@@ -80,7 +91,7 @@ def test_upload_write_does_not_block_loop_and_owns_session(
             assert release.wait(10)
             return self.file.write(data)
 
-    monkeypatch.setattr(kb, "open", Writer, raising=False)
+    _track_staged_uploads(monkeypatch, Writer)
     app, headers = http_app
 
     async def exercise():
@@ -133,10 +144,10 @@ def test_upload_write_does_not_block_loop_and_owns_session(
 
 
 @pytest.mark.parametrize(
-    "failure", ["disk", "first_commit", "job_commit", "no_source", "extension"]
+    "failure", ["disk", "intent_commit", "draft_commit", "no_source", "extension"]
 )
 def test_upload_failures_release_resources_and_preserve_commit_boundaries(
-    http_app, engine, monkeypatch, failure
+    http_app, engine, monkeypatch, failure, tmp_path
 ):
     app, headers = http_app
     if failure == "no_source":
@@ -149,13 +160,18 @@ def test_upload_failures_release_resources_and_preserve_commit_boundaries(
         def fail_open(*_args, **_kwargs):
             raise OSError("disk failed")
 
-        monkeypatch.setattr(kb, "open", fail_open, raising=False)
-    if failure in {"first_commit", "job_commit"}:
+        monkeypatch.setattr(kb, "install_upload", fail_open)
+    if failure in {"intent_commit", "draft_commit"}:
         original_commit = Session.commit
-        row_type = Textbook if failure == "first_commit" else KnowledgeBaseIngestionJob
+        failed = False
 
         def fail_commit(session):
-            if any(isinstance(row, row_type) for row in session.new):
+            nonlocal failed
+            records = session.new if failure == "intent_commit" else session.deleted
+            if not failed and any(
+                isinstance(row, TextbookUploadCleanup) for row in records
+            ):
+                failed = True
                 raise SQLAlchemyError("commit failed")
             return original_commit(session)
 
@@ -180,15 +196,15 @@ def test_upload_failures_release_resources_and_preserve_commit_boundaries(
 
     asyncio.run(exercise())
     with Session(engine) as session:
-        assert session.exec(select(func.count()).select_from(Textbook)).one() == (
-            1 if failure == "job_commit" else 0
-        )
+        assert session.exec(select(func.count()).select_from(Textbook)).one() == 0
+        assert session.exec(select(TextbookUploadCleanup)).first() is None
         assert (
             session.exec(
                 select(func.count()).select_from(KnowledgeBaseIngestionJob)
             ).one()
             == 0
         )
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("payload, rejected", [(b"1234", False), (b"12345", True)])

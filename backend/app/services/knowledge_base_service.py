@@ -8,6 +8,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from hashlib import sha1
 from ipaddress import ip_address
+from pathlib import Path
 from time import monotonic
 from typing import TypeVar
 from urllib.error import HTTPError, URLError
@@ -28,6 +29,7 @@ from app.models import (
     Textbook,
     TextbookExtensionResource,
     TextbookSectionContent,
+    TextbookUploadCleanup,
 )
 from app.schemas import (
     KnowledgeBaseSourceResult,
@@ -42,6 +44,15 @@ from app.services.document_parser_service import (
     parse_textbook_source_to_sections,
 )
 from app.services.section_index_service import invalidate_section_index
+from app.services.textbook_upload_storage import (
+    clean_pending_upload,
+    install_upload,
+    lock_and_validate_upload_references,
+    lock_upload_storage,
+    owned_upload_paths,
+    register_pending_upload,
+    upload_root,
+)
 
 logger = logging.getLogger(__name__)
 _AgentResult = TypeVar("_AgentResult")
@@ -168,6 +179,7 @@ def upsert_structured_textbook(
         raise ValueError("结构化入库不能直接发布教材。")
 
     stored_textbook = lock_textbook_for_update(session, textbook.textbook_id)
+    lock_and_validate_upload_references(session, textbook)
     supplied_section_ids = [section.section_id for section in sections]
     _reject_duplicate_section_ids(supplied_section_ids)
 
@@ -359,21 +371,12 @@ def create_uploaded_textbook(
     sources = list_admitted_knowledge_sources(session)
     if not sources:
         raise ValueError("缺少已准入教材来源。")
-    cleaned_file_name = os.path.basename(file_name.strip() or "textbook.pdf")
-    if not cleaned_file_name.lower().endswith((".pdf", ".docx")):
+    extension = Path(file_name.strip()).suffix.lower()
+    if extension not in {".pdf", ".docx"}:
         raise ValueError("只支持 PDF 或 DOCX 教材文件。")
 
-    upload_dir = os.getenv("KNOWLEDGE_BASE_UPLOAD_DIR") or os.path.join(
-        os.getcwd(),
-        ".codex-artifacts",
-        "knowledge-base-uploads",
-    )
-    os.makedirs(upload_dir, exist_ok=True)
     textbook_id = _new_id("textbook")
-    stored_path = os.path.join(upload_dir, f"{textbook_id}-{cleaned_file_name}")
-    with open(stored_path, "wb") as file_obj:
-        file_obj.write(file_bytes)
-
+    stored_path = upload_root() / f"{textbook_id}-upload{extension}"
     source = sources[0]
     textbook = Textbook(
         textbook_id=textbook_id,
@@ -384,19 +387,33 @@ def create_uploaded_textbook(
         translated_language="zh" if language == "en" else language,
         description=description,
         tags=tags,
-        download_url=stored_path,
-        file_asset_url=stored_path,
+        download_url=str(stored_path),
+        file_asset_url=str(stored_path),
         outline={},
         ingestion_status="not_started",
         outline_review_status="unreviewed",
         student_availability_status="draft",
     )
-    session.add(textbook)
-    session.commit()
+    # Persist the cleanup intent before touching the filesystem. A worker can
+    # recover it even if this process is killed before the draft commits.
+    register_pending_upload(session, stored_path)
+    try:
+        lock_upload_storage(session)
+        cleanup = session.get(TextbookUploadCleanup, str(stored_path))
+        if cleanup is None:
+            raise ValueError("上传准备已过期，请重试。")
+        session.add(textbook)
+        job = _add_ingestion_job(session, textbook_id, triggered_by_uid)
+        session.flush()
+        install_upload(stored_path, file_bytes)
+        session.delete(cleanup)
+        session.commit()
+    except Exception:
+        session.rollback()
+        clean_pending_upload(session, stored_path)
+        raise
     session.refresh(textbook)
-    job = create_knowledge_base_ingestion_job(
-        session, textbook.textbook_id, triggered_by_uid
-    )
+    session.refresh(job)
     return textbook, job
 
 
@@ -1625,6 +1642,12 @@ def _check_structured_textbook_replacement(
         _check_published_textbook_bindings(session, current, replacement, sections)
     if _has_active_ingestion_job(session, current.textbook_id):
         raise ValueError("请等待教材整理任务完成后再覆盖教材。")
+    if owned_upload_paths(current) and (
+        current.source_id != replacement.source_id
+        or current.file_asset_url != replacement.file_asset_url
+        or current.download_url != replacement.download_url
+    ):
+        raise ValueError("上传教材的来源和原文件不能通过结构化入库修改。")
 
 
 def _check_published_textbook_bindings(
