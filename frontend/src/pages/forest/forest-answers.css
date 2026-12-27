@@ -1,4 +1,12 @@
-/* 成林三种题型的作答控件：单选、代码、图片。窄屏规则在 forest-quiz.css，须在它之前引入。 */
+/* 成林作答控件。窄屏规则在 forest-quiz.css，须在它之前引入。 */
+
+.forest-question-card[data-type="short_answer"] .text-field-helper {
+	color: var(--ink-muted);
+}
+
+.forest-question-card[data-type="short_answer"] .text-field-error {
+	color: var(--forest-error-text);
+}
 
 /* ── 单选：整行热区（≥72px），行间分隔线，只有选中态铺珊瑚 ── */
 .forest-options {

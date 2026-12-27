@@ -45,6 +45,7 @@ import {
 } from "./ForestQuizPanels";
 import { ForestReviewLine, matchingReviewQuiz } from "./ForestReview";
 import { ForestSheet } from "./ForestSheet";
+import { exceedsWrittenAnswerLimit } from "./forestAnswers";
 import {
 	classifySubmitFailure,
 	isInvalidSubmissionError,
@@ -121,17 +122,31 @@ export function ForestQuizPage() {
 		? getAnswerValue(answers, selectedQuestion.question_id)
 		: "";
 	const [imageReading, setImageReading] = useState(false);
+	const draftAnswers = useMemo(() => toAnswerRecord(answers), [answers]);
+	const answeredIds = useMemo(
+		() => new Set(Object.keys(draftAnswers)),
+		[draftAnswers],
+	);
+	// 会话未加载时还没有题目可判；缺省上限只在 api/forest.ts 里给。
+	const writtenAnswerLimit =
+		session?.written_answer_max_utf16_units ?? Number.POSITIVE_INFINITY;
+	const oversizedQuestionIndex =
+		quiz?.questions.findIndex((question) =>
+			exceedsWrittenAnswerLimit(
+				question,
+				draftAnswers[question.question_id],
+				writtenAnswerLimit,
+			),
+		) ?? -1;
 	const unansweredCount = quiz
-		? Math.max(
-				quiz.questions.length - Object.keys(toAnswerRecord(answers)).length,
-				0,
-			)
+		? Math.max(quiz.questions.length - answeredIds.size, 0)
 		: 0;
 	const canSubmit = Boolean(
 		!imageReading &&
 			quiz &&
 			quiz.questions.length > 0 &&
-			Object.keys(toAnswerRecord(answers)).length === quiz.questions.length,
+			answeredIds.size === quiz.questions.length &&
+			oversizedQuestionIndex === -1,
 	);
 
 	const loadSession = useCallback(async () => {
@@ -191,11 +206,6 @@ export function ForestQuizPage() {
 		void loadSession();
 	}, [loadSession]);
 
-	const draftAnswers = useMemo(() => toAnswerRecord(answers), [answers]);
-	const answeredIds = useMemo(
-		() => new Set(Object.keys(draftAnswers)),
-		[draftAnswers],
-	);
 	const scope = useMemo(
 		() =>
 			loadedIdentity === routeIdentity &&
@@ -505,7 +515,7 @@ export function ForestQuizPage() {
 		const pending = draft.pending ?? {
 			client_submission_id: crypto.randomUUID(),
 			quiz_version: quiz.quiz_version,
-			answers: toAnswerRecord(answers),
+			answers: draftAnswers,
 		};
 		let result: ForestSubmitStreamDonePayload | null = null;
 		let snapshotSaved = false;
@@ -573,7 +583,7 @@ export function ForestQuizPage() {
 		draft.ready,
 		draft.save,
 		draft.clearPending,
-		answers,
+		draftAnswers,
 		acceptResult,
 		confirmSubmission,
 		askForestAi,
@@ -735,6 +745,9 @@ export function ForestQuizPage() {
 					attempt={attempt}
 					selectedQuestion={selectedQuestion}
 					selectedAnswer={selectedAnswer}
+					writtenAnswerLimit={writtenAnswerLimit}
+					// 待确认提交锁住了作答框，这时不提示缩短；重试被拒后解锁。
+					oversizedQuestionIndex={draft.pending ? -1 : oversizedQuestionIndex}
 					promptRef={retakeFocus.questionHeading}
 					answeredIds={answeredIds}
 					canSubmit={canSubmit && draft.ready && !draft.conflict}

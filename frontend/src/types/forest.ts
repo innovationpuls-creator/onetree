@@ -11,6 +11,7 @@ export type ForestQuizStatus = "generating" | "ready" | "error";
 
 /** 后端没返回 passing_score（旧数据）时的通过线；判定为 score > passing_score。 */
 export const DEFAULT_PASSING_SCORE = 70;
+export const DEFAULT_WRITTEN_ANSWER_LIMIT = 8000;
 
 export interface ForestQuizQuestion {
 	question_id: string;
@@ -70,6 +71,7 @@ export interface ForestQuizSession {
 	progress: ForestChapterProgress;
 	/** 通过判定为 score > passing_score。 */
 	passing_score: number;
+	written_answer_max_utf16_units: number;
 	/** 本章已通过时的下一步，和提交结果同一算法。 */
 	next_unlocked_chapter_id: string | null;
 	next_course_id: string | null;

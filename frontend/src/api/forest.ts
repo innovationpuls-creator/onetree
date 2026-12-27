@@ -2,6 +2,7 @@ import { frameJson, readSseFrames } from "../lib/sse";
 import {
 	type ChapterWeaknessData,
 	DEFAULT_PASSING_SCORE,
+	DEFAULT_WRITTEN_ANSWER_LIMIT,
 	type ForestAiContext,
 	type ForestAiEvent,
 	type ForestAttempt,
@@ -51,6 +52,10 @@ function passingScoreOf(value: unknown): number {
 	return typeof value === "number" ? value : DEFAULT_PASSING_SCORE;
 }
 
+function writtenAnswerLimitOf(value: unknown): number {
+	return typeof value === "number" ? value : DEFAULT_WRITTEN_ANSWER_LIMIT;
+}
+
 function normalizeNextChapter(value: unknown): ForestNextChapter | null {
 	if (!isRecord(value) || typeof value.section_id !== "string") return null;
 	return {
@@ -86,6 +91,9 @@ export function normalizeForestQuizSession(value: unknown): ForestQuizSession {
 	return {
 		...session,
 		passing_score: passingScoreOf(value.passing_score),
+		written_answer_max_utf16_units: writtenAnswerLimitOf(
+			value.written_answer_max_utf16_units,
+		),
 		next_unlocked_chapter_id: stringOrNull(value.next_unlocked_chapter_id),
 		next_course_id: stringOrNull(value.next_course_id),
 		next_chapter: normalizeNextChapter(value.next_chapter),

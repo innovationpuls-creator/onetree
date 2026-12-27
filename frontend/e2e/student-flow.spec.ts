@@ -163,6 +163,8 @@ async function install(
 		incomplete?: boolean;
 		noCourses?: boolean;
 		noQuiz?: boolean;
+		quizQuestions?: typeof questions;
+		writtenAnswerLimit?: number;
 	} = {},
 ) {
 	await page.addInitScript(
@@ -247,7 +249,7 @@ async function install(
 							quiz_version: options.version ?? quiz.quiz_version,
 							questions: options.unconfirmed
 								? questions.slice(0, 1)
-								: questions,
+								: (options.quizQuestions ?? questions),
 						},
 				latest_attempt: null,
 				progress: {
@@ -261,6 +263,7 @@ async function install(
 				},
 				next_unlocked_chapter_id: null,
 				next_course_id: null,
+				written_answer_max_utf16_units: options.writtenAnswerLimit,
 			});
 		if (url.pathname.endsWith("/attempts/stream")) {
 			writes++;
@@ -451,6 +454,53 @@ for (const width of [375, 768, 1280])
 			),
 		).toBe(true);
 	});
+for (const width of [375, 1440]) {
+	test(`written answer limits preserve the draft and gate submission at ${width}px`, async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		const server = await install(page, {
+			quizQuestions: [
+				questions[0],
+				questions[1],
+				{ ...questions[2], type: "short_answer", prompt: "写出你的结论" },
+			],
+			writtenAnswerLimit: 7999,
+		});
+		await page.goto("/forest/c1?chapter_id=1");
+		await page.getByLabel("分析问题").check();
+		await page.getByRole("button", { name: "2", exact: true }).click();
+		const code = page.getByRole("textbox", { name: "代码答案" });
+		const atLimit = `${"😀".repeat(3995)}\nreturn 1`;
+		const overLimit = `${atLimit} `;
+		await code.fill(overLimit);
+		await expect(code).toHaveValue(overLimit);
+		await expect(code).toHaveAttribute("aria-invalid", "true");
+		await expect(page.getByText(/8000 \/ 7999 字符/)).toBeVisible();
+
+		await page.getByRole("button", { name: "3", exact: true }).click();
+		const short = page.getByRole("textbox", { name: "简答答案" });
+		await short.fill(overLimit);
+		await expect(short).toHaveAttribute("aria-invalid", "true");
+		await expect(page.getByText("已保存到本机")).toBeVisible();
+		await page.reload();
+		await expect(short).toHaveValue(overLimit);
+		await short.fill("结论成立");
+		await expect(submitThumb(page)).toBeDisabled();
+		await expect(page.getByText("请缩短第 2 题答案")).toBeVisible();
+		expect(server.writes()).toBe(0);
+
+		await page.getByRole("button", { name: "2", exact: true }).click();
+		await expect(code).toHaveValue(overLimit);
+		await code.fill(atLimit);
+		await expect(page.getByText("7999 / 7999 字符")).toBeVisible();
+		await expect(submitThumb(page)).toBeEnabled();
+		const request = page.waitForRequest("**/attempts/stream");
+		await slideToSubmit(page);
+		expect((await request).postDataJSON().answers.code).toBe(atLimit);
+	});
+}
+
 test("failed storage preserves code and blocks leaving until an explicit choice", async ({
 	page,
 }) => {

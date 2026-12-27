@@ -53,6 +53,31 @@ it("grades only the non-empty short answer using the text model", async () => {
 	}));
 });
 
+it.each(["code", "short_answer"])("passes the full %s answer to the model", async (type) => {
+	const verdict = validateQuiz([
+		choice,
+		{ ...short, type, starter_code: "def solve():\n    pass", source_section_id: "1.1" },
+		short,
+	], [], [], new Set(["1.1"]));
+	if (!verdict.ok) throw new Error(verdict.issues.join("，"));
+	vi.mocked(runAgent).mockImplementation(async ({ tools }) => {
+		await tools[0]!.execute("grade", { score: "35", feedback: "正确。" });
+		return { text: "" };
+	});
+	const answer = `    ${"😀".repeat(4000)}\n结论：成立。\n`;
+	const result = await gradeQuiz(runtime, {
+		user_uid: "student",
+		questions: verdict.questions,
+		answers: { q1: "A", q2: answer },
+	});
+	expect(result.question_results[1]?.score).toBe(35);
+	expect(runAgent).toHaveBeenCalledWith(expect.objectContaining({
+		systemPrompt: expect.stringContaining(
+			`${type === "code" ? "学生代码" : "学生答案"}：\n${answer}`,
+		),
+	}));
+});
+
 it.each(["30.5", "30abc", "30e1", " 30.0", 30.5, true, "", "-5"])(
 	"rejects invalid question points value %j",
 	(badPoints) => {
