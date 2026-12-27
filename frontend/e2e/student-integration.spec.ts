@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { slideToSubmit } from "./support/slide";
 
+test.beforeEach(async ({ request }) => {
+	const response = await request.post("http://127.0.0.1:8001/__e2e__/reset");
+	expect(response.status()).toBe(204);
+});
+
 for (const width of [375, 768, 1280]) {
 	test(`real API learning and committed-result recovery at ${width}px`, async ({
 		page,
@@ -14,6 +19,41 @@ for (const width of [375, 768, 1280]) {
 		await page.route("**/api/**", async (route) => {
 			const url = new URL(route.request().url());
 			if (!url.pathname.startsWith("/api/")) return route.continue();
+			if (url.pathname === "/api/ai/models/catalog") {
+				await route.fulfill({
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({
+						providers: [
+							{
+								id: "openai",
+								name: "OpenAI",
+								supports_api_key: true,
+								supports_oauth: false,
+								models: [
+									{
+										id: "gpt-4o-mini",
+										name: "GPT-4o mini",
+										api: "openai-completions",
+										reasoning: false,
+										vision: true,
+										tools: true,
+										context_window: 128000,
+										max_tokens: 16384,
+										cost: {
+											input: 0,
+											output: 0,
+											cache_read: 0,
+											cache_write: 0,
+										},
+									},
+								],
+							},
+						],
+					}),
+				});
+				return;
+			}
 			const response = await route.fetch({
 				url: `http://127.0.0.1:8001${url.pathname}${url.search}`,
 			});
@@ -38,10 +78,10 @@ for (const width of [375, 768, 1280]) {
 		await page.getByLabel("密码", { exact: true }).fill("student-password");
 		await page.locator('button[type="submit"]').click();
 		await expect(page).toHaveURL(/\/sprout/);
-		await page.getByRole("button", { name: "开始学习", exact: true }).click();
-		await expect(page).toHaveURL(/\/leaf\/year_3_course_2$/);
+		await page.getByRole("button", { name: "继续读", exact: true }).click();
+		await expect(page).toHaveURL(/\/leaf\/year_3_course_2\?section_id=1\.2$/);
 		await expect(page.locator(".leaf-page h1")).toBeVisible();
-		await expect(page.locator(".leaf-op-title")).toContainText("需求拆解");
+		await expect(page.locator(".leaf-op-title")).toContainText("需求拆分示例");
 		await page.getByRole("link", { name: /章节测验/ }).click();
 		await page.getByRole("button", { name: "查看章节" }).first().click();
 		await page
