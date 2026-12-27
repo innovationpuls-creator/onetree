@@ -105,7 +105,7 @@ def test_upload_write_does_not_block_loop_and_owns_session(
                 client.post(
                     "/api/admin/knowledge-base/uploads",
                     headers=headers,
-                    data={"title": "Topic"},
+                    data={"title": "Topic", "source_id": "source-admitted"},
                     files={"file": ("book.pdf", b"pdf", "application/pdf")},
                 )
             )
@@ -186,7 +186,7 @@ def test_upload_failures_release_resources_and_preserve_commit_boundaries(
             response = await client.post(
                 "/api/admin/knowledge-base/uploads",
                 headers=headers,
-                data={"title": "Topic"},
+                data={"title": "Topic", "source_id": "source-admitted"},
                 files={"file": (f"book.{extension}", b"pdf", "application/pdf")},
             )
             assert response.status_code == (

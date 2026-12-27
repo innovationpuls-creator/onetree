@@ -360,6 +360,7 @@ def confirm_textbook_source_result(
 def create_uploaded_textbook(
     session: Session,
     *,
+    source_id: str,
     title: str,
     language: str,
     description: str,
@@ -368,16 +369,15 @@ def create_uploaded_textbook(
     file_bytes: bytes,
     triggered_by_uid: str | None = None,
 ) -> tuple[Textbook, KnowledgeBaseIngestionJob]:
-    sources = list_admitted_knowledge_sources(session)
-    if not sources:
-        raise ValueError("缺少已准入教材来源。")
+    source = session.get(KnowledgeSource, source_id)
+    if source is None or not is_source_admitted_for_primary_textbook(source):
+        raise ValueError("教材来源未通过准入校验。")
     extension = Path(file_name.strip()).suffix.lower()
     if extension not in {".pdf", ".docx"}:
         raise ValueError("只支持 PDF 或 DOCX 教材文件。")
 
     textbook_id = _new_id("textbook")
     stored_path = upload_root() / f"{textbook_id}-upload{extension}"
-    source = sources[0]
     textbook = Textbook(
         textbook_id=textbook_id,
         source_id=source.source_id,

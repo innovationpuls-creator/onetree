@@ -113,6 +113,7 @@ def _validate_textbook_upload_size(file: UploadFile) -> None:
 def _create_uploaded_textbook_response(
     session: Session,
     *,
+    source_id: str,
     title: str,
     language: str,
     description: str,
@@ -123,6 +124,7 @@ def _create_uploaded_textbook_response(
 ) -> KnowledgeBaseSourceConfirmResponse:
     textbook, job = create_uploaded_textbook(
         session,
+        source_id=source_id,
         title=title,
         language=language,
         description=description,
@@ -452,6 +454,7 @@ def _register_agent_routes(  # noqa: C901
         status_code=status.HTTP_201_CREATED,
     )
     async def upload_admin_textbook_file(
+        source_id: str = Form(min_length=1, max_length=64),
         title: str = Form(min_length=1, max_length=256),
         language: str = Form(default="zh", max_length=32),
         description: str = Form(default=""),
@@ -466,6 +469,7 @@ def _register_agent_routes(  # noqa: C901
                 session_factory_from_session(session),
                 _create_uploaded_textbook_response,
                 triggered_by_uid=admin.uid,
+                source_id=source_id,
                 title=title,
                 language=language,
                 description=description,
