@@ -1,6 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	clearPendingSubmission,
+	DraftConflict,
 	type DraftScope,
 	draftKey,
 	type QuizDraft,
@@ -13,6 +15,7 @@ vi.mock("./store", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./store")>()),
 	readDraft: vi.fn(),
 	writeDraft: vi.fn(),
+	clearPendingSubmission: vi.fn(),
 	deleteDraft: vi.fn(),
 }));
 const scope: DraftScope = {
@@ -43,6 +46,13 @@ beforeEach(() => {
 		...draft,
 		revision: draft.revision + 1,
 	}));
+	vi.mocked(clearPendingSubmission).mockImplementation(
+		async (_scope, _id, expectedRevision) => ({
+			...record,
+			revision: expectedRevision + 1,
+			pending: null,
+		}),
+	);
 });
 afterEach(() => {
 	cleanup();
@@ -106,6 +116,58 @@ describe("submission snapshot persistence", () => {
 		await waitFor(() => expect(result.current.pending).toEqual(pending));
 		await act(async () => {
 			await result.current.reload();
+		});
+		expect(result.current.pending).toBeNull();
+		expect(result.current.dirty).toBe(true);
+		expect(result.current.message).toContain("当前输入仍保留");
+	});
+	it("clears pending after queued snapshot save using the updated revision", async () => {
+		const { result } = setup();
+		await waitFor(() => expect(result.current.message).toBe("已保存到本机"));
+		await act(async () => {
+			const savePromise = result.current.save(false, pending);
+			const clearPromise = result.current.clearPending(
+				pending.client_submission_id,
+			);
+			await Promise.all([savePromise, clearPromise]);
+		});
+		expect(clearPendingSubmission).toHaveBeenCalledWith(
+			scope,
+			pending.client_submission_id,
+			2,
+		);
+		expect(result.current.pending).toBeNull();
+		expect(result.current.dirty).toBe(false);
+		expect(result.current.conflict).toBe(false);
+	});
+	it("keeps pending locked when clearing fails in IndexedDB", async () => {
+		const { result } = setup();
+		await waitFor(() => expect(result.current.message).toBe("已保存到本机"));
+		await act(async () => {
+			await result.current.save(false, pending);
+		});
+		vi.mocked(clearPendingSubmission).mockRejectedValueOnce(
+			new DraftConflict("另一窗口已更新"),
+		);
+		await act(async () => {
+			await expect(
+				result.current.clearPending(pending.client_submission_id),
+			).rejects.toBeInstanceOf(DraftConflict);
+		});
+		expect(result.current.pending).toEqual(pending);
+		expect(result.current.conflict).toBe(true);
+		expect(result.current.dirty).toBe(true);
+		expect(result.current.message).toBe("另一窗口已更新");
+	});
+	it("unlocks and marks dirty when another window deleted the draft before clearing", async () => {
+		const { result } = setup();
+		await waitFor(() => expect(result.current.message).toBe("已保存到本机"));
+		await act(async () => {
+			await result.current.save(false, pending);
+		});
+		vi.mocked(clearPendingSubmission).mockResolvedValueOnce(null);
+		await act(async () => {
+			await result.current.clearPending(pending.client_submission_id);
 		});
 		expect(result.current.pending).toBeNull();
 		expect(result.current.dirty).toBe(true);

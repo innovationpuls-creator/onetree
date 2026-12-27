@@ -12,6 +12,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ForestSubmissionError } from "../../api/forest";
 import { AuthProvider } from "../../contexts/AuthContext";
+import { clearPendingSubmission, readDraft } from "../../lib/quizDraft/store";
 import type {
 	ForestAttempt,
 	ForestQuiz,
@@ -21,6 +22,7 @@ import type {
 import { ForestQuizPage } from "./ForestQuizPage";
 
 const fetchForestQuizSessionMock = vi.fn();
+const fetchForestSubmissionMock = vi.fn();
 const generateForestQuizMock = vi.fn();
 const submitForestQuizAttemptStreamMock = vi.fn();
 const streamForestAiMock = vi.fn();
@@ -31,17 +33,37 @@ vi.mock("../../api/forest", async () => ({
 	)),
 	fetchForestQuizSession: (...args: unknown[]) =>
 		fetchForestQuizSessionMock(...args),
+	fetchForestSubmission: (...args: unknown[]) =>
+		fetchForestSubmissionMock(...args),
 	generateForestQuiz: (...args: unknown[]) => generateForestQuizMock(...args),
 	submitForestQuizAttemptStream: (...args: unknown[]) =>
 		submitForestQuizAttemptStreamMock(...args),
 	streamForestAi: (...args: unknown[]) => streamForestAiMock(...args),
 }));
 
+vi.mock("../../lib/quizDraft/store", async () => ({
+	...(await vi.importActual<typeof import("../../lib/quizDraft/store")>(
+		"../../lib/quizDraft/store",
+	)),
+	clearPendingSubmission: vi.fn(async (...args: unknown[]) => {
+		const actual = await vi.importActual<
+			typeof import("../../lib/quizDraft/store")
+		>("../../lib/quizDraft/store");
+		return (
+			actual.clearPendingSubmission as (
+				...params: unknown[]
+			) => ReturnType<typeof actual.clearPendingSubmission>
+		)(...args);
+	}),
+}));
+
 beforeEach(() => {
 	fetchForestQuizSessionMock.mockReset();
+	fetchForestSubmissionMock.mockReset();
 	generateForestQuizMock.mockReset();
 	submitForestQuizAttemptStreamMock.mockReset();
 	streamForestAiMock.mockReset();
+	vi.mocked(clearPendingSubmission).mockClear();
 });
 
 afterEach(() => {
@@ -621,5 +643,497 @@ describe("ForestQuizPage", () => {
 		await screen.findByText(/尚未配置可用的视觉模型/);
 		expect(screen.getByRole("link", { name: "去配置模型" })).toBeTruthy();
 		expect(screen.queryByText(/尚未确认本次提交是否保存/)).toBeNull();
+		await waitFor(() => expect(isDisabled(option)).toBe(false), {
+			timeout: 5000,
+		});
+		expect(option.checked).toBe(true);
+		await waitFor(() => expect(isDisabled(submitButton)).toBe(false), {
+			timeout: 5000,
+		});
+		expect(
+			screen.queryByRole("button", { name: "重新查询提交结果" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "使用原答案重试" })).toBeNull();
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
 	}, 15_000); // 内部两段等待各允许 5s，整条测试的上限要容得下它们
+});
+
+const isDisabled = (element: Element) => element.matches(":disabled");
+
+function draftScopeFor(quiz: ForestQuiz) {
+	return {
+		uid: "user-1",
+		courseId: quiz.course_node_id,
+		chapterId: quiz.chapter_id,
+		quizId: quiz.quiz_id,
+		version: quiz.quiz_version,
+	};
+}
+
+function twoQuestionQuiz(quizId: string, version = "c".repeat(64)): ForestQuiz {
+	return {
+		quiz_id: quizId,
+		quiz_version: version,
+		course_node_id: "year_3_course_2",
+		chapter_id: "1",
+		status: "ready",
+		generation_error: "",
+		created_at: "2026-06-09T00:00:00Z",
+		updated_at: "2026-06-09T00:00:00Z",
+		questions: [
+			{
+				question_id: "q1",
+				type: "single_choice",
+				prompt: "第一题",
+				options: [
+					{ option_id: "A", text: "选项一" },
+					{ option_id: "B", text: "选项二" },
+				],
+				starter_code: "",
+				image_prompt: "",
+				points: 50,
+			},
+			{
+				question_id: "q2",
+				type: "short_answer",
+				prompt: "第二题",
+				options: [],
+				starter_code: "",
+				image_prompt: "",
+				points: 50,
+			},
+		],
+	};
+}
+
+async function fillTwoQuestionQuiz(answerText = "原始简答") {
+	const option = await screen.findByRole<HTMLInputElement>("radio", {
+		name: "选项一",
+	});
+	await waitFor(() => expect(isDisabled(option)).toBe(false), {
+		timeout: 5000,
+	});
+	fireEvent.click(option);
+	fireEvent.click(screen.getByRole("button", { name: "下一题" }));
+	const field = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+		name: "简答答案",
+	});
+	fireEvent.change(field, { target: { value: answerText } });
+	const submitButton = screen.getByRole<HTMLButtonElement>("button", {
+		name: "提交测验",
+	});
+	await waitFor(() => expect(isDisabled(submitButton)).toBe(false), {
+		timeout: 5000,
+	});
+	return { field, submitButton };
+}
+
+describe("ForestQuizPage submission rejection and draft recovery", () => {
+	it.each([
+		{
+			name: "428 MODEL_NOT_CONFIGURED",
+			quizId: "quiz_unlock_428",
+			error: new ForestSubmissionError(
+				"尚未配置可用的个人模型",
+				428,
+				"MODEL_NOT_CONFIGURED",
+			),
+			message: /尚未配置可用的个人模型/,
+			guidanceLink: "去配置模型",
+		},
+		{
+			name: "422 MODEL_CAPABILITY_MISMATCH",
+			quizId: "quiz_unlock_422_cap",
+			error: new ForestSubmissionError(
+				"当前判分模型不支持图片",
+				422,
+				"MODEL_CAPABILITY_MISMATCH",
+			),
+			message: /当前判分模型不支持图片/,
+			guidanceLink: "去配置模型",
+		},
+		{
+			name: "401 MODEL_OAUTH_EXPIRED",
+			quizId: "quiz_unlock_401_oauth",
+			error: new ForestSubmissionError(
+				"模型授权已过期",
+				401,
+				"MODEL_OAUTH_EXPIRED",
+				"openai",
+			),
+			message: /模型授权已过期/,
+			guidanceLink: "重新登录 openai",
+		},
+		{
+			name: "422 validation error",
+			quizId: "quiz_unlock_422",
+			error: new ForestSubmissionError("简答题答案超过长度上限", 422),
+			message: /简答题答案超过长度上限/,
+			guidanceLink: null,
+		},
+		{
+			name: "400 bad request",
+			quizId: "quiz_unlock_400",
+			error: new ForestSubmissionError("请求格式不正确", 400),
+			message: /请求格式不正确/,
+			guidanceLink: null,
+		},
+	])("clears pending, preserves answers, unlocks editing, and skips confirm on reload for $name", async ({
+		quizId,
+		error,
+		message,
+		guidanceLink,
+	}) => {
+		const quiz = twoQuestionQuiz(quizId);
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(error);
+
+		const view = renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("保留这段答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByText(message);
+		if (guidanceLink) {
+			expect(screen.getByRole("link", { name: guidanceLink })).toBeTruthy();
+		}
+		await waitFor(() => expect(isDisabled(field)).toBe(false), {
+			timeout: 5000,
+		});
+		await waitFor(() => expect(isDisabled(submitButton)).toBe(false), {
+			timeout: 5000,
+		});
+		expect(field.value).toBe("保留这段答案");
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+		expect(
+			screen.queryByRole("button", { name: "重新查询提交结果" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "使用原答案重试" })).toBeNull();
+
+		const stored = (await readDraft(draftScopeFor(quiz))).draft;
+		expect(stored?.pending).toBeNull();
+		expect(stored?.answers).toEqual({ q1: "A", q2: "保留这段答案" });
+		expect(stored?.selectedQuestionId).toBe("q2");
+
+		const firstSubmissionId =
+			submitForestQuizAttemptStreamMock.mock.calls[0][2].client_submission_id;
+
+		// Student can edit the preserved answer immediately and resubmit with a fresh ID.
+		fireEvent.change(field, { target: { value: "修改后的答案" } });
+		await waitFor(() => expect(field.value).toBe("修改后的答案"));
+		await screen.findByText(/已保存到本机/);
+		view.unmount();
+
+		// Reload simulation: restores answers and selection without triggering confirmSubmission.
+		renderForest();
+		const reloadedField = await screen.findByRole<HTMLTextAreaElement>(
+			"textbox",
+			{ name: "简答答案" },
+		);
+		await waitFor(() => expect(reloadedField.value).toBe("修改后的答案"));
+		await waitFor(() => expect(isDisabled(reloadedField)).toBe(false));
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+
+		mockRetakeSubmission({
+			...oldAttempt,
+			quiz_id: quiz.quiz_id,
+			quiz_version: quiz.quiz_version,
+			answers: { q1: "A", q2: "修改后的答案" },
+		});
+		streamForestAiMock.mockResolvedValue(undefined);
+		fireEvent.click(screen.getByRole("button", { name: "提交测验" }));
+		await waitFor(() =>
+			expect(submitForestQuizAttemptStreamMock).toHaveBeenCalledTimes(2),
+		);
+		const secondSubmissionId =
+			submitForestQuizAttemptStreamMock.mock.calls[1][2].client_submission_id;
+		expect(secondSubmissionId).not.toBe(firstSubmissionId);
+		await screen.findByRole("dialog", { name: "测验结果" });
+	}, 15_000);
+
+	it("unlocks a previously locked pending submission when retry hits 428", async () => {
+		const quiz = twoQuestionQuiz("quiz_retry_then_428");
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz }));
+		fetchForestSubmissionMock.mockResolvedValue(null);
+		submitForestQuizAttemptStreamMock
+			.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+			.mockRejectedValueOnce(
+				new ForestSubmissionError(
+					"尚未配置可用的个人模型",
+					428,
+					"MODEL_NOT_CONFIGURED",
+				),
+			);
+
+		const view = renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("重试答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByText(/尚未确认本次提交是否保存/);
+		expect(isDisabled(field)).toBe(true);
+		const firstId =
+			submitForestQuizAttemptStreamMock.mock.calls[0][2].client_submission_id;
+
+		fireEvent.click(screen.getByRole("button", { name: "使用原答案重试" }));
+		await screen.findByText(/尚未配置可用的个人模型/);
+		expect(
+			submitForestQuizAttemptStreamMock.mock.calls[1][2].client_submission_id,
+		).toBe(firstId);
+		await waitFor(() => expect(isDisabled(field)).toBe(false));
+		expect(field.value).toBe("重试答案");
+		expect((await readDraft(draftScopeFor(quiz))).draft?.pending).toBeNull();
+		view.unmount();
+
+		fetchForestSubmissionMock.mockClear();
+		renderForest();
+		const reloadedField = await screen.findByRole<HTMLTextAreaElement>(
+			"textbox",
+			{ name: "简答答案" },
+		);
+		await waitFor(() => expect(isDisabled(reloadedField)).toBe(false));
+		expect(reloadedField.value).toBe("重试答案");
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+	}, 15_000);
+
+	it("keeps pending locked and shows rejection guidance if IndexedDB refuses to clear it", async () => {
+		const quiz = twoQuestionQuiz("quiz_clear_fails");
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(
+			new ForestSubmissionError(
+				"尚未配置可用的个人模型",
+				428,
+				"MODEL_NOT_CONFIGURED",
+			),
+		);
+		vi.mocked(clearPendingSubmission).mockRejectedValueOnce(
+			new Error("本机草稿清理被拒绝"),
+		);
+
+		renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("不会丢失");
+		fireEvent.click(submitButton);
+
+		await screen.findByText(/尚未配置可用的个人模型/);
+		expect(screen.getByRole("link", { name: "去配置模型" })).toBeTruthy();
+		expect(screen.getByText("本机草稿清理被拒绝")).toBeTruthy();
+		expect(isDisabled(field)).toBe(true);
+		expect(field.value).toBe("不会丢失");
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+		expect(
+			(await readDraft(draftScopeFor(quiz))).draft?.pending,
+		).not.toBeNull();
+	}, 15_000);
+
+	it.each([
+		{
+			name: "network failure",
+			quizId: "quiz_ambig_network",
+			error: new TypeError("Failed to fetch"),
+		},
+		{
+			name: "stream drop without done",
+			quizId: "quiz_ambig_eof",
+			error: new Error("连接已中断，尚未确认提交结果"),
+		},
+		{
+			name: "500 server error",
+			quizId: "quiz_ambig_500",
+			error: new ForestSubmissionError("批改没有完成", 500),
+		},
+		{
+			name: "502 bad gateway",
+			quizId: "quiz_ambig_502",
+			error: new ForestSubmissionError("上游模型失败", 502),
+		},
+	])("keeps pending saved and locked and confirms on reload for $name", async ({
+		quizId,
+		error,
+	}) => {
+		const quiz = twoQuestionQuiz(quizId);
+		const attempt: ForestAttempt = {
+			...oldAttempt,
+			quiz_id: quiz.quiz_id,
+			quiz_version: quiz.quiz_version,
+			answers: { q1: "A", q2: "待确认答案" },
+		};
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(error);
+		fetchForestSubmissionMock.mockResolvedValueOnce(null);
+
+		const view = renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("待确认答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByText(/尚未确认本次提交是否保存/);
+		expect(isDisabled(field)).toBe(true);
+		expect(field.value).toBe("待确认答案");
+		expect(
+			screen.getByRole("button", { name: "重新查询提交结果" }),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "使用原答案重试" })).toBeTruthy();
+
+		const submissionId =
+			submitForestQuizAttemptStreamMock.mock.calls[0][2].client_submission_id;
+		expect(fetchForestSubmissionMock).toHaveBeenCalledWith(
+			"token-1",
+			quiz.quiz_id,
+			submissionId,
+		);
+		const stored = (await readDraft(draftScopeFor(quiz))).draft;
+		expect(stored?.pending?.client_submission_id).toBe(submissionId);
+		expect(stored?.answers).toEqual({ q1: "A", q2: "待确认答案" });
+		view.unmount();
+
+		// Reload simulation: recovers committed submission using the same client_submission_id.
+		fetchForestSubmissionMock.mockResolvedValueOnce({
+			attempt,
+			weaknesses: [],
+			canopy_overview: {
+				courses: [],
+				active_rate: 0,
+				completed_count: 1,
+				avg_score: 75,
+				quiz_attempts: 1,
+				growth_stage: 1,
+				milestones: [],
+			},
+			passing_score: 70,
+			next_unlocked_chapter_id: null,
+			next_course_id: null,
+			next_chapter: null,
+		});
+		renderForest();
+		await screen.findByRole("dialog", { name: "测验结果" });
+		expect(fetchForestSubmissionMock).toHaveBeenLastCalledWith(
+			"token-1",
+			quiz.quiz_id,
+			submissionId,
+		);
+		await waitFor(async () =>
+			expect((await readDraft(draftScopeFor(quiz))).draft).toBeNull(),
+		);
+	}, 15_000);
+
+	it.each([
+		{
+			name: "401 AUTH_INVALID",
+			quizId: "quiz_keep_401_auth",
+			error: new ForestSubmissionError("无效的认证凭证", 401, "AUTH_INVALID"),
+			message: "无效的认证凭证",
+		},
+		{
+			name: "403 ACCOUNT_DISABLED",
+			quizId: "quiz_keep_403_disabled",
+			error: new ForestSubmissionError("账号已被禁用", 403, "ACCOUNT_DISABLED"),
+			message: "账号已被禁用",
+		},
+	])("keeps pending locked without immediate confirm or invalidation for $name", async ({
+		quizId,
+		error,
+		message,
+	}) => {
+		const quiz = twoQuestionQuiz(quizId);
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(error);
+
+		renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("登录过期答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByText(message);
+		expect(screen.queryByText("提交结果无法确认")).toBeNull();
+		expect(isDisabled(field)).toBe(true);
+		expect(field.value).toBe("登录过期答案");
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+		const stored = (await readDraft(draftScopeFor(quiz))).draft;
+		expect(stored?.pending).not.toBeNull();
+		expect(stored?.answers).toEqual({ q1: "A", q2: "登录过期答案" });
+	}, 15_000);
+
+	it("keeps draft locked without invalidating when confirmSubmission hits 403 ACCOUNT_DISABLED", async () => {
+		const quiz = twoQuestionQuiz("quiz_confirm_403_disabled");
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(
+			new ForestSubmissionError("批改没有完成", 500),
+		);
+		fetchForestSubmissionMock.mockRejectedValueOnce(
+			new ForestSubmissionError("账号已被禁用", 403, "ACCOUNT_DISABLED"),
+		);
+
+		renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("待恢复答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByText("账号已被禁用");
+		expect(screen.queryByText("提交结果无法确认")).toBeNull();
+		expect(isDisabled(field)).toBe(true);
+		expect(field.value).toBe("待恢复答案");
+		expect(
+			(await readDraft(draftScopeFor(quiz))).draft?.pending,
+		).not.toBeNull();
+	}, 15_000);
+
+	it("shows submissionInvalid UX on 409 version mismatch, preserves old draft, and avoids looping", async () => {
+		const v1 = twoQuestionQuiz("quiz_version_409", "d".repeat(64));
+		const v2 = twoQuestionQuiz("quiz_version_409", "e".repeat(64));
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz: v1 }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(
+			new ForestSubmissionError(
+				"题目已更新，请重新进入测验；原草稿仍保留在本机",
+				409,
+			),
+		);
+
+		const view = renderForest();
+		const { submitButton } = await fillTwoQuestionQuiz("旧版本答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByRole("heading", { name: "提交结果无法确认" });
+		expect(
+			screen.getByText("题目已更新，请重新进入测验；原草稿仍保留在本机"),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "重新加载题目" })).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "重新查询提交结果" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "使用原答案重试" })).toBeNull();
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+
+		// Old version draft remains completely intact in IndexedDB.
+		const savedOld = (await readDraft(draftScopeFor(v1))).draft;
+		expect(savedOld?.answers).toEqual({ q1: "A", q2: "旧版本答案" });
+		view.unmount();
+
+		// After reload delivers the new quiz version, it notices the outdated draft without looping.
+		fetchForestQuizSessionMock.mockResolvedValue(forestSession({ quiz: v2 }));
+		renderForest();
+		await screen.findByText("题目已更新，旧草稿仍保留在本机，未套用到新题");
+		expect(fetchForestSubmissionMock).not.toHaveBeenCalled();
+	}, 15_000);
+
+	it("shows submissionInvalid UX when confirmSubmission detects a quiz version mismatch", async () => {
+		const v1 = twoQuestionQuiz("quiz_confirm_409", "1".repeat(64));
+		const v2 = twoQuestionQuiz("quiz_confirm_409", "2".repeat(64));
+		fetchForestQuizSessionMock
+			.mockResolvedValueOnce(forestSession({ quiz: v1 }))
+			.mockResolvedValueOnce(forestSession({ quiz: v2 }));
+		submitForestQuizAttemptStreamMock.mockRejectedValueOnce(
+			new TypeError("Failed to fetch"),
+		);
+		fetchForestSubmissionMock.mockResolvedValueOnce(null);
+
+		renderForest();
+		const { submitButton } = await fillTwoQuestionQuiz("跨版本答案");
+		fireEvent.click(submitButton);
+
+		await screen.findByRole("heading", { name: "提交结果无法确认" });
+		expect(
+			screen.getByText("题目已更新，原草稿仍保留。请重新加载当前题目。"),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "重新查询提交结果" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "使用原答案重试" })).toBeNull();
+		const savedOld = (await readDraft(draftScopeFor(v1))).draft;
+		expect(savedOld?.answers).toEqual({ q1: "A", q2: "跨版本答案" });
+	}, 15_000);
 });

@@ -246,6 +246,58 @@ export async function writeDraft(
 		};
 	});
 }
+/**
+ * Clear a pending submission snapshot only after a definitely-not-saved rejection.
+ * Ordinary `writeDraft` calls stay blocked from clearing `pending` so concurrent
+ * saves or blind overwrites can never unlock an unconfirmed submission.
+ */
+export async function clearPendingSubmission(
+	scope: DraftScope,
+	clientSubmissionId: string,
+	expectedRevision: number,
+): Promise<QuizDraft | null> {
+	const db = await openDatabase();
+	let updated: QuizDraft | null = null;
+	await new Promise<void>((resolve, reject) => {
+		const transaction = db.transaction("drafts", "readwrite");
+		const store = transaction.objectStore("drafts");
+		const request = store.get(draftKey(scope));
+		let error: Error | null = null;
+		request.onsuccess = () => {
+			const current = request.result as QuizDraft | undefined;
+			if (!current) return;
+			if (current.revision !== expectedRevision) {
+				error = new DraftConflict();
+				transaction.abort();
+				return;
+			}
+			if (!current.pending) {
+				updated = current;
+				return;
+			}
+			if (current.pending.client_submission_id !== clientSubmissionId) {
+				error = new DraftConflict(
+					"另一窗口的提交正在确认中，请读取已保存草稿查询结果；当前输入仍保留",
+				);
+				transaction.abort();
+				return;
+			}
+			updated = {
+				...current,
+				pending: null,
+				revision: current.revision + 1,
+			};
+			store.put(updated);
+		};
+		transaction.oncomplete = () => resolve();
+		transaction.onabort = () =>
+			reject(error ?? transaction.error ?? new Error("草稿保存失败，请重试"));
+		transaction.onerror = () => {
+			error ??= new Error("本机空间不足或草稿保存失败，请重试");
+		};
+	});
+	return updated ? decode(updated) : null;
+}
 export async function deleteDraft(
 	scope: DraftScope,
 	revision: number,

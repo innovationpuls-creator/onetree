@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router-dom";
 import {
-	ForestSubmissionError,
 	fetchForestQuizSession,
 	fetchForestSubmission,
 	generateForestQuiz,
@@ -46,6 +45,10 @@ import {
 } from "./ForestQuizPanels";
 import { ForestReviewLine, matchingReviewQuiz } from "./ForestReview";
 import { ForestSheet } from "./ForestSheet";
+import {
+	classifySubmitFailure,
+	isInvalidSubmissionError,
+} from "./forestSubmitError";
 import { useForestGrade } from "./useForestGrade";
 import { useForestRetakeFocus } from "./useForestRetakeFocus";
 import "./forest-answers.css";
@@ -453,6 +456,7 @@ export function ForestQuizPage() {
 					courseNodeId,
 					chapterId,
 				);
+				if (identity !== scopeIdentityRef.current) return false;
 				if (current.quiz?.quiz_version !== pending.quiz_version) {
 					setSubmissionInvalid(true);
 					setErrorMessage("题目已更新，原草稿仍保留。请重新加载当前题目。");
@@ -463,11 +467,7 @@ export function ForestQuizPage() {
 				);
 			} catch (error) {
 				if (identity === scopeIdentityRef.current) {
-					if (
-						error instanceof ForestSubmissionError &&
-						[403, 404, 409].includes(error.status)
-					)
-						setSubmissionInvalid(true);
+					if (isInvalidSubmissionError(error)) setSubmissionInvalid(true);
 					setErrorMessage(
 						error instanceof Error ? error.message : "结果查询失败，请重试",
 					);
@@ -542,20 +542,20 @@ export function ForestQuizPage() {
 				const guidance = modelErrorInfo(error);
 				setQuizGuidance(guidance);
 				run.fail(message);
-				if (guidance) return;
-				if (
-					error instanceof ForestSubmissionError &&
-					[403, 404, 409].includes(error.status)
-				)
+				const outcome = classifySubmitFailure(error);
+				if (outcome === "clear_pending") {
+					if (snapshotSaved) {
+						try {
+							await draft.clearPending(pending.client_submission_id);
+						} catch {
+							// 清理本机锁定失败时保留 pending，避免界面与本机草稿状态不一致；原错误仍可见。
+						}
+					}
+				} else if (outcome === "invalidate") {
 					setSubmissionInvalid(true);
-				else if (
-					error instanceof ForestSubmissionError &&
-					error.status >= 400 &&
-					error.status < 500
-				) {
-					// Rejected before anything was saved (e.g. 428 model not configured):
-					// keep the real message instead of the generic "unconfirmed" one.
-				} else if (snapshotSaved) await confirmSubmission(pending);
+				} else if (outcome === "confirm" && snapshotSaved) {
+					await confirmSubmission(pending);
+				}
 			}
 		} finally {
 			run.end();
@@ -572,6 +572,7 @@ export function ForestQuizPage() {
 		draft.pending,
 		draft.ready,
 		draft.save,
+		draft.clearPending,
 		answers,
 		acceptResult,
 		confirmSubmission,
