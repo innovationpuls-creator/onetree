@@ -437,6 +437,7 @@ def _register_agent_routes(  # noqa: C901
                 session,
                 payload.source_result,
                 admin.uid,
+                source_id=payload.source_id,
             )
         except ValueError as exc:
             raise HTTPException(

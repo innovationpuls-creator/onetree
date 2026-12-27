@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.security import (
@@ -43,7 +44,9 @@ def find_user(session: Session, identifier: str) -> User | None:
 
 
 def create_auth_response(user: User, auth_type: AuthType) -> AuthResponse:
-    token = create_access_token(data={"sub": user.uid})
+    token = create_access_token(
+        data={"sub": user.uid, "auth_version": user.auth_version}
+    )
     return AuthResponse(
         access_token=token,
         token_type="bearer",
@@ -71,13 +74,28 @@ def register_user(session: Session, payload: RegisterRequest) -> AuthResponse:
         password_hash=hash_password(payload.password),
     )
     session.add(user)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if getattr(exc.orig, "pgcode", None) == "23505" and find_user(
+            session, payload.identifier
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="账号已存在"
+            ) from exc
+        raise
     session.refresh(user)
     return create_auth_response(user, "password")
 
 
 def login_user(session: Session, payload: LoginRequest) -> AuthResponse:
-    user = find_user(session, payload.account)
+    user = session.exec(
+        select(User)
+        .where(User.identifier == payload.account)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -88,6 +106,6 @@ def login_user(session: Session, payload: LoginRequest) -> AuthResponse:
     ensure_account_active(user)
     user.last_login_at = datetime.now(timezone.utc)
     session.add(user)
+    response = create_auth_response(user, "password")
     session.commit()
-    session.refresh(user)
-    return create_auth_response(user, "password")
+    return response

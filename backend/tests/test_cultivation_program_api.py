@@ -312,3 +312,45 @@ def test_clearing_learning_data_preserves_owned_cultivation_program(
         assert preserved.school == "南山大学"
         assert preserved.major == "软件工程"
         assert preserved.class_name == "一班"
+
+
+def test_published_program_keeps_snapshot_until_next_publish(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    owner = register(client, "draft-admin@example.com", "admin")
+    student = register(client, "draft-student@example.com", "student")
+    headers = auth_header(owner)
+    first = course_payload()
+    draft = [{**first[0], "course_or_chapter_theme": "更新后的课程"}]
+    assert (
+        client.post(
+            "/api/admin/program/publish", headers=headers, json={"courses": first}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/admin/program", headers=headers, json={"courses": draft}
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/admin/program", headers=headers).json()["courses"] == draft
+    assert (
+        client.get("/api/student/matched-program", headers=auth_header(student)).json()[
+            "courses"
+        ]
+        == first
+    )
+    assert (
+        client.post(
+            "/api/admin/program/publish", headers=headers, json={"courses": draft}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get("/api/student/matched-program", headers=auth_header(student)).json()[
+            "courses"
+        ]
+        == draft
+    )

@@ -103,6 +103,7 @@ def test_auth_status_for_demo_user(tmp_path: Path) -> None:
         "exists": True,
         "role": "student",
         "is_active": True,
+        "auth_version": 0,
     }
 
 
@@ -133,6 +134,7 @@ def test_auth_status_for_disabled_user(tmp_path: Path) -> None:
         "exists": True,
         "role": "student",
         "is_active": False,
+        "auth_version": 0,
     }
 
 

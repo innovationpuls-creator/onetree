@@ -203,7 +203,8 @@ def read_user_learning_data(session: Session, uid: str) -> UserLearningDataRead:
 
 
 def delete_learning_data_for_user(session: Session, uid: str) -> None:
-    if session.get(User, uid) is None:
+    user = session.exec(select(User).where(User.uid == uid).with_for_update()).first()
+    if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在")
     delete_user_learning_data(session, uid)
     session.commit()

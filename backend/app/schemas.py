@@ -229,6 +229,15 @@ class AdminAccountUpdateRequest(BaseModel):
         return self
 
 
+class AdminAccountPasswordRequest(BaseModel):
+    password: str = Field(min_length=6, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        return _validate_password_bytes(value)
+
+
 class AdminAccountBatchRequest(BaseModel):
     action: AdminBatchAction
     uids: list[str] = Field(min_length=1)
@@ -533,6 +542,7 @@ class KnowledgeBaseSourceResult(BaseModel):
 
 
 class KnowledgeBaseSourceConfirmRequest(BaseModel):
+    source_id: str = Field(min_length=1, max_length=64)
     source_result: KnowledgeBaseSourceResult
 
 

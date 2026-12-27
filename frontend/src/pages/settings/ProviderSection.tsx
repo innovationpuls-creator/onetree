@@ -108,7 +108,7 @@ function ProviderDrawer({
 			protocol: target.isBuiltin
 				? null
 				: (protocol as ProviderUpsert["protocol"]),
-			base_url: baseUrl.trim() || null,
+			base_url: target.isBuiltin ? null : baseUrl.trim() || null,
 			auth_type: authType,
 			enabled,
 		};
@@ -116,7 +116,7 @@ function ProviderDrawer({
 			if (clearKey) body.api_key = "";
 			else if (apiKey.trim()) body.api_key = apiKey.trim();
 		}
-		if (clearHeaders) body.headers = {};
+		if (target.isBuiltin || clearHeaders) body.headers = {};
 		else if (filledHeaders.length > 0) {
 			body.headers = Object.fromEntries(
 				filledHeaders.map((row) => [row.key.trim(), row.value.trim()]),
@@ -175,6 +175,12 @@ function ProviderDrawer({
 				</header>
 				<div className="mc-drawer-body">
 					<div className="mc-form">
+						{target.isBuiltin &&
+							(provider?.base_url || existingHeaderNames.length > 0) && (
+								<p className="mc-hint">
+									历史自定义地址或请求头已停用。保存后会清除这些设置；如曾设置地址，旧凭据也会清除，请重新配置。
+								</p>
+							)}
 						{target.isNew && !target.isBuiltin && (
 							<label className="mc-field">
 								<span>服务标识</span>
@@ -207,18 +213,16 @@ function ProviderDrawer({
 								</select>
 							</label>
 						)}
-						<label className="mc-field">
-							<span>
-								{target.isBuiltin
-									? "Base URL（可选，覆写默认地址）"
-									: "Base URL"}
-							</span>
-							<input
-								value={baseUrl}
-								onChange={(e) => setBaseUrl(e.target.value)}
-								placeholder="https://api.example.com/v1"
-							/>
-						</label>
+						{!target.isBuiltin && (
+							<label className="mc-field">
+								<span>Base URL</span>
+								<input
+									value={baseUrl}
+									onChange={(e) => setBaseUrl(e.target.value)}
+									placeholder="https://api.example.com/v1"
+								/>
+							</label>
+						)}
 						{supportsOAuth && (
 							<fieldset className="mc-checks">
 								<legend>认证方式</legend>
@@ -280,72 +284,74 @@ function ProviderDrawer({
 									: ""}
 							</p>
 						)}
-						<details className="mc-details">
-							<summary>
-								自定义请求头
-								{existingHeaderNames.length
-									? `（已设置 ${existingHeaderNames.length} 个）`
-									: ""}
-							</summary>
-							<div className="mc-stack">
-								{existingHeaderNames.length > 0 && (
-									<p className="mc-hint">
-										已设置：{existingHeaderNames.join("、")}
-										（值已隐藏）。填写新的请求头将整体替换。
-									</p>
-								)}
-								{headers.map((row, index) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: rows are positional drafts
-									<div className="mc-grid-2" key={index}>
-										<input
-											aria-label={`请求头名称 ${index + 1}`}
-											value={row.key}
-											onChange={(e) =>
-												setHeaders(
-													headers.map((r, i) =>
-														i === index ? { ...r, key: e.target.value } : r,
-													),
-												)
-											}
-											placeholder="X-Header"
-										/>
-										<input
-											aria-label={`请求头值 ${index + 1}`}
-											value={row.value}
-											onChange={(e) =>
-												setHeaders(
-													headers.map((r, i) =>
-														i === index ? { ...r, value: e.target.value } : r,
-													),
-												)
-											}
-											placeholder="value"
-										/>
-									</div>
-								))}
-								<div className="mc-row">
-									<Button
-										variant="ghost"
-										size="sm"
-										onClick={() =>
-											setHeaders([...headers, { key: "", value: "" }])
-										}
-									>
-										添加请求头
-									</Button>
+						{!target.isBuiltin && (
+							<details className="mc-details">
+								<summary>
+									自定义请求头
+									{existingHeaderNames.length
+										? `（已设置 ${existingHeaderNames.length} 个）`
+										: ""}
+								</summary>
+								<div className="mc-stack">
 									{existingHeaderNames.length > 0 && (
-										<label className="mc-inline">
-											<input
-												type="checkbox"
-												checked={clearHeaders}
-												onChange={(e) => setClearHeaders(e.target.checked)}
-											/>
-											清空已有请求头
-										</label>
+										<p className="mc-hint">
+											已设置：{existingHeaderNames.join("、")}
+											（值已隐藏）。填写新的请求头将整体替换。
+										</p>
 									)}
+									{headers.map((row, index) => (
+										// biome-ignore lint/suspicious/noArrayIndexKey: rows are positional drafts
+										<div className="mc-grid-2" key={index}>
+											<input
+												aria-label={`请求头名称 ${index + 1}`}
+												value={row.key}
+												onChange={(e) =>
+													setHeaders(
+														headers.map((r, i) =>
+															i === index ? { ...r, key: e.target.value } : r,
+														),
+													)
+												}
+												placeholder="X-Header"
+											/>
+											<input
+												aria-label={`请求头值 ${index + 1}`}
+												value={row.value}
+												onChange={(e) =>
+													setHeaders(
+														headers.map((r, i) =>
+															i === index ? { ...r, value: e.target.value } : r,
+														),
+													)
+												}
+												placeholder="value"
+											/>
+										</div>
+									))}
+									<div className="mc-row">
+										<Button
+											variant="ghost"
+											size="sm"
+											onClick={() =>
+												setHeaders([...headers, { key: "", value: "" }])
+											}
+										>
+											添加请求头
+										</Button>
+										{existingHeaderNames.length > 0 && (
+											<label className="mc-inline">
+												<input
+													type="checkbox"
+													checked={clearHeaders}
+													onChange={(e) => setClearHeaders(e.target.checked)}
+												/>
+												清空已有请求头
+											</label>
+										)}
+									</div>
 								</div>
-							</div>
-						</details>
+							</details>
+						)}
 						<label className="mc-inline">
 							<input
 								type="checkbox"

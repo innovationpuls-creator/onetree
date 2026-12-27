@@ -108,6 +108,7 @@ function assertNoModelFailure(handle: AgentStreamHandle, messages: AgentMessage[
 }
 
 export async function runAgent(input: AgentRunInput): Promise<AgentRunResult> {
+	input.signal?.throwIfAborted();
 	// Every agent works through tools; failing fast beats looping on a model that cannot call them.
 	if (input.tools.length > 0 && input.handle.supportsTools === false) {
 		throw modelCapabilityMismatch(`当前模型（${(input.handle.model as { id?: string }).id ?? "未知"}）在“模型配置”里被标记为不支持工具调用，而这项功能需要工具调用。请换一个支持工具调用的模型。`);
@@ -147,6 +148,7 @@ export async function runAgent(input: AgentRunInput): Promise<AgentRunResult> {
 	});
 
 	try {
+		input.signal?.throwIfAborted();
 		await agent.prompt(message as AgentMessage);
 		await agent.waitForIdle();
 	} finally {

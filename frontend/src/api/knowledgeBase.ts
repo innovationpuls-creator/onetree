@@ -93,6 +93,7 @@ export interface AdminKnowledgeBaseApi {
 	confirmSourceResult(
 		token: string,
 		sourceResult: KnowledgeBaseSourceResult,
+		sourceId: string,
 	): Promise<KnowledgeBaseSourceConfirmResponse>;
 	runIngestionJob(
 		token: string,
@@ -274,13 +275,20 @@ export const adminKnowledgeBaseApi: AdminKnowledgeBaseApi = {
 		return streamAgent(token, message, () => {});
 	},
 	streamAgent,
-	confirmSourceResult(token: string, sourceResult: KnowledgeBaseSourceResult) {
+	confirmSourceResult(
+		token: string,
+		sourceResult: KnowledgeBaseSourceResult,
+		sourceId: string,
+	) {
 		return requestJson<KnowledgeBaseSourceConfirmResponse>(
 			token,
 			"/api/admin/knowledge-base/source-results/confirm",
 			{
 				method: "POST",
-				body: JSON.stringify({ source_result: sourceResult }),
+				body: JSON.stringify({
+					source_result: sourceResult,
+					source_id: sourceId,
+				}),
 			},
 		);
 	},

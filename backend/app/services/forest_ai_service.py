@@ -114,8 +114,18 @@ def quiz_generation_material(
     session: Session, uid: str, course_node_id: str, chapter: dict
 ) -> dict:
     """Every leaf section's practice task and criteria for the question writer."""
+    from app.services.student_lock import lock_student
+
+    lock_student(session, uid)
     outline = get_user_course_knowledge_outline(session, uid, course_node_id) or {}
     chapter_id = _clean(chapter.get("section_id"))
+    from app.services.forest_service import _chapter_context
+
+    actual_chapter = _chapter_context(outline, chapter_id)
+    if actual_chapter != chapter:
+        raise HTTPException(
+            status_code=409, detail="课程或章节内容已更新，请重新生成测验"
+        )
     sections = []
     for child in _children(outline, chapter_id) or [chapter]:
         sid = _clean(child.get("section_id"))
@@ -229,6 +239,8 @@ def report_evidence(session: Session, uid: str, tool: str, evidence_id: str) -> 
     try:
         request = EvidenceRequest(tool=tool, evidence_id=evidence_id)  # type: ignore[arg-type]
         text = read_report_evidence(session, uid, context, request)
+        if evidence_id in context.unavailable:
+            raise ValueError("教材未发布或正文不可用")
     except ValueError as exc:
         return {"ok": False, "issue": str(exc)}
     return {"ok": True, "text": text}
@@ -241,11 +253,25 @@ def report_validate(
     context = build_report_context(session, uid)
     try:
         parsed = ReportNarrative.model_validate(narrative)
-        validate_narrative(parsed, context, set(details))
+        verified_details = {}
+        for evidence_id, original_text in details.items():
+            entry = context.tools.get(evidence_id)
+            if entry is None:
+                raise ValueError("报告引用的证据已不可用")
+            current_text = read_report_evidence(
+                session,
+                uid,
+                context,
+                EvidenceRequest(tool=entry[0], evidence_id=evidence_id),
+            )
+            if evidence_id in context.unavailable or current_text != original_text:
+                raise ValueError("报告引用的证据已更新或不可用，请重新读取")
+            verified_details[evidence_id] = current_text
+        validate_narrative(parsed, context, set(verified_details))
         facts = (
             context.summary()
             + "\n已读取详情："
-            + json.dumps(details, ensure_ascii=False)
+            + json.dumps(verified_details, ensure_ascii=False)
         )
         _validate_numbers(parsed, facts)
     except ValueError as exc:

@@ -74,7 +74,7 @@ for (const width of [375, 768, 1280]) {
 			await route.fulfill({ response });
 		});
 		await page.goto("/login");
-		await page.locator('input[name="account"]').fill("forest@example.com");
+		await page.locator('input[name="account"]').fill("forest-user@example.com");
 		await page.getByLabel("密码", { exact: true }).fill("student-password");
 		await page.locator('button[type="submit"]').click();
 		await expect(page).toHaveURL(/\/sprout/);

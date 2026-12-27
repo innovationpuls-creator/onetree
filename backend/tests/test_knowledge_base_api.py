@@ -737,6 +737,7 @@ def test_confirm_source_result_creates_draft_textbook_and_queued_job(
     )
 
     payload = {
+        "source_id": "source-open-textbook",
         "source_result": {
             "source_result_id": "source-result-ods-python",
             "title": "Open Data Structures",
@@ -751,7 +752,7 @@ def test_confirm_source_result_creates_draft_textbook_and_queued_job(
             "parseability_reason": "PDF 稳定可访问。",
             "topic_summary": "覆盖数据结构核心课程。",
             "is_recommended": True,
-        }
+        },
     }
 
     response = client.post(
@@ -773,6 +774,20 @@ def test_confirm_source_result_creates_draft_textbook_and_queued_job(
     assert body["textbook"]["student_availability_status"] == "draft"
     assert body["job"]["status"] == "queued"
     assert body["job"]["job_type"] == "agent_organize"
+    retry = client.post(
+        "/api/admin/knowledge-base/source-results/confirm",
+        headers=headers,
+        json=payload,
+    )
+    assert retry.status_code == 201
+    assert retry.json()["textbook"]["textbook_id"] == body["textbook"]["textbook_id"]
+    assert retry.json()["job"]["job_id"] == body["job"]["job_id"]
+    invalid = client.post(
+        "/api/admin/knowledge-base/source-results/confirm",
+        headers=headers,
+        json={**payload, "source_id": "unapproved-source"},
+    )
+    assert invalid.status_code == 400
 
 
 def test_confirm_source_result_rejects_unparseable_source(
@@ -805,6 +820,7 @@ def test_confirm_source_result_rejects_unparseable_source(
         "/api/admin/knowledge-base/source-results/confirm",
         headers=headers,
         json={
+            "source_id": "source-open-textbook",
             "source_result": {
                 "source_result_id": "source-result-ods-python",
                 "title": "Open Data Structures",
@@ -819,7 +835,7 @@ def test_confirm_source_result_rejects_unparseable_source(
                 "parseability_reason": "PDF 稳定可访问。",
                 "topic_summary": "覆盖数据结构核心课程。",
                 "is_recommended": True,
-            }
+            },
         },
     )
 
@@ -864,6 +880,7 @@ def test_run_confirmed_source_job_fills_outline_and_section_content(
         "/api/admin/knowledge-base/source-results/confirm",
         headers=headers,
         json={
+            "source_id": "source-open-textbook",
             "source_result": {
                 "source_result_id": "source-result-ods-python",
                 "title": "Open Data Structures",
@@ -878,7 +895,7 @@ def test_run_confirmed_source_job_fills_outline_and_section_content(
                 "parseability_reason": "PDF 稳定可访问。",
                 "topic_summary": "覆盖数据结构核心课程。",
                 "is_recommended": True,
-            }
+            },
         },
     )
     assert confirm_response.status_code == 201
@@ -1610,3 +1627,65 @@ def test_admin_generate_textbook_contents_and_progress_routes_are_not_exposed(
         headers=headers,
     )
     assert generate_response.status_code == 404
+
+
+def test_concurrent_confirm_creates_one_textbook_and_job(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    headers = admin_headers(client)
+    assert (
+        client.post(
+            "/api/admin/knowledge-base/sources",
+            headers=headers,
+            json=admitted_source_payload(source_id="source-concurrent"),
+        ).status_code
+        == 201
+    )
+    barrier = Barrier(2)
+
+    def parse(*args, **kwargs):
+        barrier.wait(timeout=10)
+        return (
+            {
+                "chapters": [
+                    {
+                        "chapter_number": 1,
+                        "title": "Chapter",
+                        "sections": [{"section_id": "1.1", "title": "Section"}],
+                    }
+                ]
+            },
+            {"1.1": "Content"},
+        )
+
+    monkeypatch.setattr(
+        "app.services.knowledge_base_service.parse_textbook_source_to_sections", parse
+    )
+    payload = {
+        "source_id": "source-concurrent",
+        "source_result": {
+            "source_result_id": "same-result",
+            "title": "Concurrent",
+            "source_url": "https://example.com/book.pdf",
+            "source_type": "pdf",
+            "parseability_score": 90,
+        },
+    }
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(
+                client.post,
+                "/api/admin/knowledge-base/source-results/confirm",
+                headers=headers,
+                json=payload,
+            )
+            for _ in range(2)
+        ]
+        responses = [future.result(timeout=20) for future in futures]
+    assert [response.status_code for response in responses] == [201, 201]
+    assert (
+        responses[0].json()["textbook"]["textbook_id"]
+        == responses[1].json()["textbook"]["textbook_id"]
+    )
+    assert responses[0].json()["job"]["job_id"] == responses[1].json()["job"]["job_id"]

@@ -6,7 +6,7 @@ import re
 import socket
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
-from hashlib import sha1
+from hashlib import sha1, sha256
 from ipaddress import ip_address
 from pathlib import Path
 from time import monotonic
@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import func, or_, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
@@ -324,13 +324,66 @@ def confirm_textbook_source_result(
     session: Session,
     source_result: KnowledgeBaseSourceResult,
     triggered_by_uid: str | None = None,
+    *,
+    source_id: str,
 ) -> tuple[Textbook, KnowledgeBaseIngestionJob]:
-    sources = list_admitted_knowledge_sources(session)
-    if not sources:
-        raise ValueError("缺少已准入教材来源。")
+    source = session.get(KnowledgeSource, source_id)
+    if source is None or not is_source_admitted_for_primary_textbook(source):
+        raise ValueError("教材来源未通过准入校验。")
+    existing = session.exec(
+        select(Textbook).where(Textbook.download_url == source_result.source_url)
+    ).first()
+    if existing is not None:
+        if existing.source_id != source_id:
+            raise ValueError("该教材已归属于其他来源，请查看已有教材。")
+        job = session.exec(
+            select(KnowledgeBaseIngestionJob)
+            .where(
+                KnowledgeBaseIngestionJob.textbook_id == existing.textbook_id,
+                KnowledgeBaseIngestionJob.job_type == "agent_organize",
+            )
+            .order_by(KnowledgeBaseIngestionJob.created_at.desc())
+        ).first()
+        if job is not None:
+            return existing, job
+    session.rollback()
     _ensure_source_result_parseable(source_result, max_linked_pages=8)
-
-    source = sources[0]
+    source = session.exec(
+        select(KnowledgeSource)
+        .where(KnowledgeSource.source_id == source_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+    if source is None or not is_source_admitted_for_primary_textbook(source):
+        raise ValueError("教材来源未通过准入校验。")
+    lock_id = int.from_bytes(
+        sha256(source_result.source_url.encode()).digest()[:8], "big", signed=True
+    )
+    session.exec(
+        text("SELECT pg_advisory_xact_lock(:lock_id)").bindparams(lock_id=lock_id)
+    )
+    existing = session.exec(
+        select(Textbook)
+        .where(Textbook.download_url == source_result.source_url)
+        .with_for_update()
+    ).first()
+    if existing is not None:
+        if existing.source_id != source_id:
+            raise ValueError("该教材已归属于其他来源，请查看已有教材。")
+        job = session.exec(
+            select(KnowledgeBaseIngestionJob)
+            .where(
+                KnowledgeBaseIngestionJob.textbook_id == existing.textbook_id,
+                KnowledgeBaseIngestionJob.job_type == "agent_organize",
+            )
+            .order_by(KnowledgeBaseIngestionJob.created_at.desc())
+        ).first()
+        if job is None:
+            job = _add_ingestion_job(session, existing.textbook_id, triggered_by_uid)
+        session.commit()
+        session.refresh(existing)
+        session.refresh(job)
+        return existing, job
     textbook = Textbook(
         textbook_id=_new_id("textbook"),
         source_id=source.source_id,
@@ -350,11 +403,10 @@ def confirm_textbook_source_result(
         student_availability_status="draft",
     )
     session.add(textbook)
+    job = _add_ingestion_job(session, textbook.textbook_id, triggered_by_uid)
     session.commit()
     session.refresh(textbook)
-    job = create_knowledge_base_ingestion_job(
-        session, textbook.textbook_id, triggered_by_uid
-    )
+    session.refresh(job)
     return textbook, job
 
 

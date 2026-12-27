@@ -43,12 +43,12 @@ export function internalAiRoutes(deps: { runtime: ModelRuntime }) {
 	app.post("/quiz/generate", async (c) => {
 		const body = await jsonBody(c.req.raw);
 		requireUid(body);
-		return c.json(await generateQuiz(deps.runtime, body as unknown as QuizMaterial));
+		return c.json(await generateQuiz(deps.runtime, body as unknown as QuizMaterial, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(225_000)])));
 	});
 	app.post("/quiz/grade", async (c) => {
 		const body = await jsonBody(c.req.raw);
 		requireUid(body);
-		return c.json(await gradeQuiz(deps.runtime, body as unknown as GradeInput));
+		return c.json(await gradeQuiz(deps.runtime, body as unknown as GradeInput, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(225_000)])));
 	});
 	app.post("/kb/translate-chunk", async (c) => {
 		const body = await jsonBody(c.req.raw);

@@ -11,7 +11,7 @@ from app.schemas import CultivationProgramRead
 
 
 def to_program_read(
-    program: CultivationProgram, admin: User | None
+    program: CultivationProgram, admin: User | None, *, include_draft: bool = False
 ) -> CultivationProgramRead:
     return CultivationProgramRead(
         program_id=program.program_id,
@@ -21,7 +21,15 @@ def to_program_read(
         school=program.school,
         major=program.major,
         class_name=program.class_name,
-        courses=[course for course in program.courses if isinstance(course, dict)],
+        courses=[
+            course
+            for course in (
+                program.draft_courses
+                if include_draft and program.draft_courses is not None
+                else program.courses
+            )
+            if isinstance(course, dict)
+        ],
         published_at=program.published_at,
         updated_at=program.updated_at,
     )
@@ -36,7 +44,7 @@ def get_program_for_admin(
     ).first()
     if program is None:
         return None
-    return to_program_read(program, admin)
+    return to_program_read(program, admin, include_draft=True)
 
 
 def save_program_for_admin(
@@ -46,6 +54,8 @@ def save_program_for_admin(
     school: str | None = None,
     major: str | None = None,
     class_name: str | None = None,
+    *,
+    publish: bool = False,
 ) -> CultivationProgramRead:
     _require_program_manager(admin)
     program_school, program_major, program_class_name = _resolve_cohort(
@@ -53,11 +63,14 @@ def save_program_for_admin(
     )
     now = datetime.now(timezone.utc)
     program = session.exec(
-        select(CultivationProgram).where(
+        select(CultivationProgram)
+        .where(
             CultivationProgram.school == program_school,
             CultivationProgram.major == program_major,
             CultivationProgram.class_name == program_class_name,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
     if program is not None and program.admin_uid != admin.uid:
         raise HTTPException(
@@ -79,12 +92,19 @@ def save_program_for_admin(
         program.school = program_school
         program.major = program_major
         program.class_name = program_class_name
-        program.courses = courses
+        if program.published_at is None or publish:
+            program.courses = courses
+        else:
+            program.draft_courses = courses
         program.updated_at = now
+    if publish:
+        program.courses = courses
+        program.draft_courses = None
+        program.published_at = now
     session.add(program)
     session.commit()
     session.refresh(program)
-    return to_program_read(program, admin)
+    return to_program_read(program, admin, include_draft=True)
 
 
 def publish_program_for_admin(
@@ -95,38 +115,9 @@ def publish_program_for_admin(
     major: str | None = None,
     class_name: str | None = None,
 ) -> CultivationProgramRead:
-    _require_program_manager(admin)
-    program_school, program_major, program_class_name = _resolve_cohort(
-        admin, school, major, class_name
+    return save_program_for_admin(
+        session, admin, courses, school, major, class_name, publish=True
     )
-    existing = session.exec(
-        select(CultivationProgram).where(
-            CultivationProgram.school == program_school,
-            CultivationProgram.major == program_major,
-            CultivationProgram.class_name == program_class_name,
-            CultivationProgram.admin_uid != admin.uid,
-        )
-    ).first()
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="该学校、专业、班级已有已发布人培方案",
-        )
-
-    read = save_program_for_admin(
-        session, admin, courses, program_school, program_major, program_class_name
-    )
-    program = session.get(CultivationProgram, read.program_id)
-    if program is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="人培方案不存在"
-        )
-    program.published_at = datetime.now(timezone.utc)
-    program.updated_at = program.published_at
-    session.add(program)
-    session.commit()
-    session.refresh(program)
-    return to_program_read(program, admin)
 
 
 def get_matched_program_for_student(

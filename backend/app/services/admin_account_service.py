@@ -14,7 +14,7 @@ from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.models import (
     ChapterProgress,
     ChapterQuiz,
@@ -82,7 +82,17 @@ def create_account(session: Session, payload: AdminAccountCreateRequest) -> User
         updated_at=now,
     )
     session.add(user)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if getattr(exc.orig, "pgcode", None) == "23505" and find_user(
+            session, payload.identifier
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="账号已存在"
+            ) from exc
+        raise
     session.refresh(user)
     return to_user_read(user)
 
@@ -119,9 +129,26 @@ def update_account(
     user.class_name = payload.class_name
     user.is_active = payload.is_active
     user.updated_at = datetime.now(timezone.utc)
-    if payload.password:
+    if payload.password and not verify_password(payload.password, user.password_hash):
         user.password_hash = hash_password(payload.password)
+        user.auth_version += 1
 
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return to_user_read(user)
+
+
+def reset_account_password(session: Session, uid: str, password: str) -> UserRead:
+    user = session.exec(
+        select(User).where(User.uid == uid).with_for_update()
+    ).one_or_none()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在")
+    if not verify_password(password, user.password_hash):
+        user.password_hash = hash_password(password)
+        user.auth_version += 1
+    user.updated_at = datetime.now(timezone.utc)
     session.add(user)
     session.commit()
     session.refresh(user)
@@ -149,8 +176,11 @@ def batch_accounts(
     session: Session, payload: AdminAccountBatchRequest, current_user: User
 ) -> list[UserRead]:
     user_query = select(User).where(User.uid.in_(payload.uids))
-    if payload.action == "delete":
-        user_query = user_query.order_by(User.uid).with_for_update()
+    user_query = (
+        user_query.order_by(User.uid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     users = session.exec(user_query).all()
     found_uids = {user.uid for user in users}
     missing_uids = [uid for uid in payload.uids if uid not in found_uids]
@@ -289,7 +319,12 @@ def _import_account_row(
     if identifier in seen_identifiers:
         raise ValueError("CSV 中 identifier 重复")
 
-    existing = find_user(session, identifier)
+    existing = session.exec(
+        select(User)
+        .where(User.identifier == identifier)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
     payload = _validated_import_account(values, is_update=existing is not None)
 
     if existing:
@@ -300,7 +335,10 @@ def _import_account_row(
         except HTTPException as exc:
             raise ValueError(exc.detail) from exc
         next_password_hash = (
-            hash_password(payload.password) if payload.password else None
+            hash_password(payload.password)
+            if payload.password
+            and not verify_password(payload.password, existing.password_hash)
+            else None
         )
         try:
             with session.begin_nested():
@@ -313,6 +351,7 @@ def _import_account_row(
                 existing.updated_at = datetime.now(timezone.utc)
                 if next_password_hash is not None:
                     existing.password_hash = next_password_hash
+                    existing.auth_version += 1
                 session.add(existing)
                 session.flush()
         except Exception:

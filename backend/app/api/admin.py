@@ -12,6 +12,7 @@ from app.schemas import (
     AdminAccountCreateRequest,
     AdminAccountImportRequest,
     AdminAccountImportResponse,
+    AdminAccountPasswordRequest,
     AdminAccountUpdateRequest,
     CultivationProgramRead,
     CultivationProgramSaveRequest,
@@ -24,6 +25,7 @@ from app.services.admin_account_service import (
     export_accounts,
     import_accounts,
     list_accounts,
+    reset_account_password,
     update_account,
 )
 from app.services.cultivation_program_service import (
@@ -146,6 +148,15 @@ def create_admin_router(session_dependency: SessionDependency) -> APIRouter:
         session: Session = Depends(session_dependency),
     ) -> UserRead:
         return update_account(session, uid, payload, current_user)
+
+    @router.put("/accounts/{uid}/password", response_model=UserRead)
+    def reset_password(
+        uid: str,
+        payload: AdminAccountPasswordRequest,
+        current_user: User = Depends(require_admin),
+        session: Session = Depends(session_dependency),
+    ) -> UserRead:
+        return reset_account_password(session, uid, payload.password)
 
     @router.delete("/accounts/{uid}", status_code=status.HTTP_204_NO_CONTENT)
     def delete(

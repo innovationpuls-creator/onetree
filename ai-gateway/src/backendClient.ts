@@ -8,6 +8,7 @@ export interface UserAuthStatus {
 	exists: boolean;
 	role: string | null;
 	is_active: boolean;
+	auth_version?: number;
 }
 
 export interface BackendHealth {
@@ -744,7 +745,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
 			const status = await request<UserAuthStatus>(
 				`/internal/users/${encodeURIComponent(userUid)}/auth-status`,
 			);
-			if (typeof status.exists !== "boolean" || typeof status.is_active !== "boolean") {
+			if (typeof status.exists !== "boolean" || typeof status.is_active !== "boolean" || (status.exists && (!Number.isInteger(status.auth_version) || (status.auth_version ?? -1) < 0))) {
 				logger.warn("python_backend_unexpected_auth_status_shape");
 				throw internalServiceUnavailable();
 			}

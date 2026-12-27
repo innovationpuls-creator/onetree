@@ -103,6 +103,11 @@ def create_get_current_user(session_dependency):
             raise AccountAccessError(
                 status.HTTP_401_UNAUTHORIZED, "用户不存在", AUTH_INVALID
             )
+        token_version = payload.get("auth_version", 0)
+        if type(token_version) is not int or token_version != user.auth_version:
+            raise AccountAccessError(
+                status.HTTP_401_UNAUTHORIZED, "无效的认证凭证", AUTH_INVALID
+            )
         ensure_account_active(user)
         return user
 

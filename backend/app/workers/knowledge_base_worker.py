@@ -107,12 +107,19 @@ def run_worker(poll_seconds: float) -> None:
                     "ingestion_job_claimed",
                     extra={"job_id": job.job_id, "request_id": job.request_id},
                 )
+                job_id, request_id = job.job_id, job.request_id
                 try:
                     process_claimed_ingestion_job(session, job)
                 except IngestionJobOwnershipLost:
                     logger.warning(
                         "ingestion_job_ownership_lost",
-                        extra={"job_id": job.job_id, "request_id": job.request_id},
+                        extra={"job_id": job_id, "request_id": request_id},
+                    )
+                except Exception:
+                    session.rollback()
+                    logger.exception(
+                        "ingestion_job_processing_failed",
+                        extra={"job_id": job_id, "request_id": request_id},
                     )
                 continue
             if indexer.run_once(session):

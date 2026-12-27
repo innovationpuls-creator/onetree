@@ -58,6 +58,7 @@ interface AdminKnowledgeBaseAgentProps {
 	onSelectTextbook: (textbookId: string) => void;
 	onConfirmSourceResult: (
 		sourceResult: KnowledgeBaseSourceResult,
+		sourceId: string,
 	) => Promise<void>;
 	onOrganizeSelected: () => Promise<void>;
 	onPublishSelected: () => Promise<void>;
@@ -160,6 +161,15 @@ export function AdminKnowledgeBaseAgent({
 }: AdminKnowledgeBaseAgentProps) {
 	const reduceMotion = useMotionTier() === "minimal";
 	const [draft, setDraft] = useState("");
+	const [sourceIds, setSourceIds] = useState<Record<string, string>>({});
+	const admittedSources = sources.filter(
+		(source) =>
+			source.status === "enabled" &&
+			source.download_status === "verified" &&
+			source.parse_status === "supported" &&
+			source.license_review_status === "approved" &&
+			source.human_review_status === "reviewed",
+	);
 	const [isResourcesExpanded, setIsResourcesExpanded] = useState(false);
 	const threadRef = useRef<HTMLDivElement>(null);
 	const lastTextbookHits = lastResponse?.textbook_hits ?? [];
@@ -232,14 +242,47 @@ export function AdminKnowledgeBaseAgent({
 							已入库 (去查看)
 						</Button>
 					) : (
-						<Button
-							size="sm"
-							disabled={isBusy}
-							onClick={() => void onConfirmSourceResult(result)}
-							aria-label={`确认解析 ${result.title}`}
-						>
-							确认解析
-						</Button>
+						<>
+							<label>
+								准入来源
+								<select
+									aria-label={`准入来源 ${result.title}`}
+									value={sourceIds[result.source_url] ?? ""}
+									onChange={(event) =>
+										setSourceIds((current) => ({
+											...current,
+											[result.source_url]: event.target.value,
+										}))
+									}
+								>
+									<option value="">请选择来源</option>
+									{admittedSources.map((source) => (
+										<option key={source.source_id} value={source.source_id}>
+											{source.name}
+										</option>
+									))}
+								</select>
+							</label>
+							<Button
+								size="sm"
+								disabled={
+									isBusy ||
+									!admittedSources.some(
+										(source) =>
+											source.source_id === sourceIds[result.source_url],
+									)
+								}
+								onClick={() =>
+									void onConfirmSourceResult(
+										result,
+										sourceIds[result.source_url] ?? "",
+									)
+								}
+								aria-label={`确认解析 ${result.title}`}
+							>
+								确认解析
+							</Button>
+						</>
 					)}
 				</article>
 			))}

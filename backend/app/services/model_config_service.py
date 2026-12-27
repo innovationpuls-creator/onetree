@@ -7,6 +7,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import func
 from sqlmodel import Session, select
@@ -121,6 +122,41 @@ def _get_provider(
     return session.exec(statement).first()
 
 
+def _provider_origin(url: str) -> tuple[str, str | None, int | None]:
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme.lower(),
+        parsed.hostname,
+        parsed.port or (443 if parsed.scheme.lower() == "https" else 80),
+    )
+
+
+def _clear_provider_credentials_on_origin_change(
+    row: UserModelProvider | None, payload: ProviderUpsert
+) -> None:
+    if row is None:
+        return
+    if row.is_builtin != payload.is_builtin:
+        raise ModelConfigError(422, "不能切换已有服务的类型，请先删除并重新创建")
+    if payload.is_builtin:
+        changed_origin = bool(row.base_url)
+    elif not row.base_url:
+        return
+    else:
+        try:
+            changed_origin = _provider_origin(row.base_url) != _provider_origin(
+                payload.base_url or ""
+            )
+        except ValueError as exc:
+            raise ModelConfigError(422, "服务地址无效") from exc
+    if changed_origin:
+        row.secret_encrypted = None
+        row.headers_encrypted = None
+        row.oauth_refresh_encrypted = None
+        row.oauth_expires_at = None
+        row.oauth_account_label = None
+
+
 def upsert_provider(
     session: Session,
     user_uid: str,
@@ -131,6 +167,9 @@ def upsert_provider(
     if not payload.is_builtin and (not payload.protocol or not payload.base_url):
         raise ModelConfigError(422, "自定义 Provider 必须填写协议族与 Base URL")
     row = _get_provider(session, user_uid, provider_id, for_update=True)
+    if payload.is_builtin and (payload.base_url or payload.headers):
+        raise ModelConfigError(422, "内置服务不支持自定义地址或请求头")
+    _clear_provider_credentials_on_origin_change(row, payload)
     if row is None:
         row = UserModelProvider(
             id=_new_id(), user_uid=user_uid, provider_id=provider_id
@@ -301,18 +340,15 @@ def _required_capabilities(
         needs.append(("默认主力模型", payload.default_model_ref, "tools"))
     if payload.default_vision_model_ref:
         needs.append(("默认视觉模型", payload.default_vision_model_ref, "vision"))
+        needs.append(("默认视觉模型", payload.default_vision_model_ref, "tools"))
     for scene, binding in payload.slot_bindings.items():
-        capability = (
-            "vision"
-            if scene in VISION_SCENES
-            else "tools"
-            if scene in TOOL_SCENES
-            else None
-        )
-        if capability is None:
-            continue
         for ref in [binding.model_ref, *binding.fallback_chain]:
-            needs.append((f"场景「{scene}」", ref, capability))
+            for capability, scenes in (
+                ("vision", VISION_SCENES),
+                ("tools", TOOL_SCENES),
+            ):
+                if scene in scenes:
+                    needs.append((f"场景「{scene}」", ref, capability))
     return needs
 
 
@@ -516,6 +552,10 @@ def runtime_config(
     for row in session.exec(
         select(UserModelProvider).where(UserModelProvider.user_uid == user_uid)
     ).all():
+        if row.is_builtin and (row.base_url or row.headers_encrypted):
+            # Old overrides were never applied by the gateway. Do not silently use
+            # credentials against a different endpoint until the user clears them.
+            continue
         entry: dict[str, Any] = {
             "provider_id": row.provider_id,
             "display_name": row.display_name,

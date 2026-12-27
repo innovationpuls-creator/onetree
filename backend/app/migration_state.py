@@ -19,6 +19,7 @@ SchemaState = Literal[
     "empty",
     "baseline_unversioned",
     "current_unversioned",
+    "previous_unversioned",
     "legacy",
     "versioned",
 ]
@@ -49,10 +50,14 @@ def _inspect_schema_state(engine: Engine, inspector: Inspector) -> SchemaState:
     expected_tables = set(SQLModel.metadata.tables)
     if not table_names:
         return "empty"
+    if _matches_historical_baseline(engine, inspector, table_names):
+        return "baseline_unversioned"
     if table_names != expected_tables:
         return "legacy"
     if _matches_current_metadata(engine, inspector):
         return "current_unversioned"
+    if _matches_previous_unversioned(engine, inspector):
+        return "previous_unversioned"
     if _matches_production_baseline_metadata(engine, inspector):
         return "baseline_unversioned"
     return "legacy"
@@ -74,6 +79,10 @@ def migrate_to_head(engine: Engine) -> None:
         raise RuntimeError("legacy 数据库结构不能自动 stamp")
 
     config = _alembic_config(engine)
+    if state == "previous_unversioned":
+        command.stamp(config, "0016_weakness_section_source")
+        command.upgrade(config, "head")
+        return
     if state == "baseline_unversioned":
         command.stamp(config, "0001_production_baseline")
         command.upgrade(config, "head")
@@ -104,6 +113,31 @@ def _matches_current_metadata(
     return all(
         _table_matches_metadata(engine, inspector, table_name, table)
         for table_name, table in SQLModel.metadata.tables.items()
+    )
+
+
+def _matches_historical_baseline(
+    engine: Engine, inspector: Inspector, table_names: set[str]
+) -> bool:
+    from migrations.historical_baseline import SQLModel as HistoricalSQLModel
+
+    tables = HistoricalSQLModel.metadata.tables
+    return table_names == set(tables) and all(
+        _table_matches_metadata(engine, inspector, name, table)
+        for name, table in tables.items()
+    )
+
+
+def _matches_previous_unversioned(engine: Engine, inspector: Inspector) -> bool:
+    missing = {
+        "user": frozenset({"auth_version"}),
+        "cultivationprogram": frozenset({"draft_courses"}),
+    }
+    return all(
+        _table_matches_metadata(
+            engine, inspector, name, table, missing.get(name, frozenset())
+        )
+        for name, table in SQLModel.metadata.tables.items()
     )
 
 

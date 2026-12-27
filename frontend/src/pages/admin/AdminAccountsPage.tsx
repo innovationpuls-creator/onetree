@@ -294,18 +294,11 @@ export function AdminAccountsPage({
 		setBusy(true);
 		setError(null);
 		try {
-			const updated = await adminApi.updateAccount(token, account.uid, {
-				username: account.username,
-				identifier: account.identifier,
-				role: account.role,
-				is_active: !account.is_active,
-				school: account.school,
-				major: account.major,
-				class_name: account.class_name,
+			const nextAccounts = await adminApi.batchAccounts(token, {
+				action: account.is_active ? "deactivate" : "activate",
+				uids: [account.uid],
 			});
-			setAccounts((current) =>
-				current.map((item) => (item.uid === account.uid ? updated : item)),
-			);
+			replaceAccounts(nextAccounts);
 		} catch (accountError) {
 			setError(
 				accountError instanceof Error
@@ -392,16 +385,11 @@ export function AdminAccountsPage({
 		setBusy(true);
 		setError(null);
 		try {
-			const updated = await adminApi.updateAccount(token, resetTarget.uid, {
-				username: resetTarget.username,
-				identifier: resetTarget.identifier,
-				role: resetTarget.role,
-				is_active: resetTarget.is_active,
-				school: resetTarget.school,
-				major: resetTarget.major,
-				class_name: resetTarget.class_name,
+			const updated = await adminApi.resetPassword(
+				token,
+				resetTarget.uid,
 				password,
-			});
+			);
 			setAccounts((current) =>
 				current.map((account) =>
 					account.uid === updated.uid ? updated : account,

@@ -236,10 +236,13 @@ export async function streamForestAi(
 		},
 	);
 	if (!response.ok) throw await readForestError(response, "AI 助教暂时不可用");
-	if (!response.body) return;
+	if (!response.body) throw new Error("AI 助教连接中断，请重试");
+	let receivedTerminal = false;
 	for await (const frame of readSseFrames(response.body, { signal })) {
 		const event = requireString(frame.event, "AI 助教返回的数据格式不正确");
 		const data = frameJson(frame) as Record<string, unknown>;
+		if (event === "forest_ai_completed" || event === "forest_error")
+			receivedTerminal = true;
 		onEvent({
 			event: event as ForestAiEvent["event"],
 			...(event === "forest_error" && {
@@ -251,6 +254,7 @@ export async function streamForestAi(
 			chunk: typeof data.chunk === "string" ? data.chunk : undefined,
 		});
 	}
+	if (!receivedTerminal) throw new Error("AI 助教连接中断，请重试");
 }
 
 export async function submitForestQuizAttemptStream(

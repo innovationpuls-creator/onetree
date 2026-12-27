@@ -101,8 +101,18 @@ describe("AdminAccountsPage", () => {
 					major: "软件工程",
 					class_name: "一班",
 				}),
+			resetPassword: vi.fn(),
 			deleteAccount: vi.fn().mockResolvedValue(undefined),
-			batchAccounts: vi.fn().mockResolvedValue([adminAccount]),
+			batchAccounts: vi.fn().mockResolvedValue([
+				adminAccount,
+				{
+					...managedAccount,
+					username: "王管理员二号",
+					identifier: "member-2@example.com",
+					role: "student",
+					is_active: false,
+				},
+			]),
 			importAccounts: vi
 				.fn()
 				.mockResolvedValue({ created: 0, updated: 0, failed: 0, failures: [] }),
@@ -210,19 +220,10 @@ describe("AdminAccountsPage", () => {
 		fireEvent.click(enabledStatusButton);
 
 		await waitFor(() => {
-			expect(adminApi.updateAccount).toHaveBeenLastCalledWith(
-				"token-1",
-				"member-1",
-				{
-					username: "王管理员二号",
-					identifier: "member-2@example.com",
-					role: "student",
-					is_active: false,
-					school: "南山大学",
-					major: "软件工程",
-					class_name: "一班",
-				},
-			);
+			expect(adminApi.batchAccounts).toHaveBeenCalledWith("token-1", {
+				action: "deactivate",
+				uids: ["member-1"],
+			});
 		});
 
 		fireEvent.click(screen.getByRole("button", { name: "删除 王管理员二号" }));
@@ -245,6 +246,7 @@ describe("AdminAccountsPage", () => {
 			listAccounts: vi.fn().mockResolvedValue([adminAccount, managedAccount]),
 			createAccount: vi.fn(),
 			updateAccount: vi.fn(),
+			resetPassword: vi.fn(),
 			deleteAccount: vi.fn().mockRejectedValue(new Error(conflictMessage)),
 			batchAccounts: vi.fn(),
 			importAccounts: vi.fn(),

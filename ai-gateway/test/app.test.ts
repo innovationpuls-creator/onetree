@@ -1,5 +1,6 @@
+import { SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
-import { INTERNAL_TOKEN, fakeBackend, makeApp, signToken } from "./helpers.js";
+import { INTERNAL_TOKEN, JWT_SECRET, fakeBackend, makeApp, signToken } from "./helpers.js";
 
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const USER = "00000000-0000-0000-0000-000000000001";
@@ -91,6 +92,14 @@ describe("ping-auth (AC-4)", () => {
 		const res = await get(app, await signToken(USER));
 		expect(res.status).toBe(200);
 		expect(await res.json()).toMatchObject({ user_uid: USER, role: "student", status: "ok" });
+	});
+
+	it("rejects old tokens after password reset and accepts the current version", async () => {
+		const { app, backend } = setup();
+		backend.users.set(USER, { user_uid: USER, exists: true, role: "student", is_active: true, auth_version: 1 });
+		expect((await get(app, await signToken(USER))).status).toBe(401);
+		const current = await new SignJWT({ auth_version: 1 }).setProtectedHeader({ alg: "HS256" }).setSubject(USER).setExpirationTime("2h").sign(new TextEncoder().encode(JWT_SECRET));
+		expect((await get(app, current)).status).toBe(200);
 	});
 
 	it("403 for a disabled account", async () => {

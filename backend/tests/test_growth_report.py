@@ -218,6 +218,25 @@ def test_textbook_tool_is_published_bound_and_read_only(report_db):
     session.add(book)
     session.commit()
     assert "循环的定义" in read_report_evidence(session, uid, context, request)
+    evidence_id = "textbook:year_1_course_1:1"
+    read = report_evidence(session, uid, "read_textbook", evidence_id)
+    assert read["ok"] is True
+    draft = narrative()
+    draft["actions"][0]["evidence_ids"] = [evidence_id]
+    verified = report_validate(session, uid, draft, {evidence_id: read["text"]})
+    assert verified["ok"] is True
+    assert "循环的定义" in next(
+        item["detail"]
+        for item in verified["report"]["evidence"]
+        if item["id"] == evidence_id
+    )
+    book.student_availability_status = "unpublished"
+    session.add(book)
+    session.commit()
+    assert report_evidence(session, uid, "read_textbook", evidence_id)["ok"] is False
+    assert (
+        report_validate(session, uid, draft, {evidence_id: read["text"]})["ok"] is False
+    )
     assert not session.new and not session.dirty
     assert not session.exec(select(KnowledgeGap)).all()
 

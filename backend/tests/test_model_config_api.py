@@ -60,9 +60,15 @@ def ctx(tmp_path: Path):
 def test_provider_secret_is_encrypted_and_masked(ctx) -> None:
     client, headers, gateway, url = ctx
     response = client.put(
-        "/api/model-config/providers/openai",
+        "/api/model-config/providers/my-relay",
         headers=headers,
-        json={"api_key": "sk-secret-1234567890", "headers": {"X-Org": "org-secret"}},
+        json={
+            "is_builtin": False,
+            "protocol": "openai-completions",
+            "base_url": "https://relay.example/v1",
+            "api_key": "sk-secret-1234567890",
+            "headers": {"X-Org": "org-secret"},
+        },
     )
     assert response.status_code == 200
     body = response.json()
@@ -84,6 +90,16 @@ def test_provider_secret_is_encrypted_and_masked(ctx) -> None:
     assert "sk-secret" not in row[0] and "org-secret" not in row[1]
     assert row[0].startswith("gAAAA")
     assert gateway.invalidated == [DEMO_USER_UID]
+
+
+def test_builtin_provider_rejects_endpoint_overrides(ctx) -> None:
+    client, headers, *_ = ctx
+    response = client.put(
+        "/api/model-config/providers/openai",
+        headers=headers,
+        json={"base_url": "https://other.example", "headers": {"X-Org": "secret"}},
+    )
+    assert response.status_code == 422
 
 
 def test_empty_api_key_update_keeps_existing_secret(ctx) -> None:
@@ -485,3 +501,28 @@ def test_missing_encryption_key_in_production_fails_closed(tmp_path: Path) -> No
     )
     assert response.status_code == 503
     assert UserModelProvider.__tablename__ == "user_model_provider"
+
+
+def test_custom_provider_origin_change_clears_credentials(ctx) -> None:
+    client, headers, *_ = ctx
+    path = "/api/model-config/providers/my-relay"
+    base = {"is_builtin": False, "protocol": "openai-completions"}
+    first = client.put(
+        path,
+        headers=headers,
+        json={
+            **base,
+            "base_url": "https://one.example/v1",
+            "api_key": "secret",
+            "headers": {"X-Secret": "value"},
+        },
+    )
+    assert first.status_code == 200
+    second = client.put(
+        path, headers=headers, json={**base, "base_url": "https://two.example/v1"}
+    )
+    assert second.status_code == 200
+    assert second.json()["has_secret"] is False
+    assert second.json()["headers"] == {}
+    switched = client.put(path, headers=headers, json={"is_builtin": True})
+    assert switched.status_code == 422

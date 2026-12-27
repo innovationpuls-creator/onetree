@@ -139,6 +139,42 @@ describe("forest api", () => {
 		]);
 	});
 
+	test.each([
+		"empty body",
+		"EOF before terminal",
+	])("Forest AI retries after %s", async (kind) => {
+		const body =
+			kind === "empty body"
+				? null
+				: new ReadableStream({
+						start(controller) {
+							controller.enqueue(
+								new TextEncoder().encode(
+									'event: forest_ai_text_chunk\ndata: {"chunk":"partial"}\n\n',
+								),
+							);
+							controller.close();
+						},
+					});
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, body }));
+		await expect(
+			streamForestAi(
+				"token",
+				{
+					course_node_id: "course",
+					chapter_id: "1",
+					quiz_id: null,
+					question_id: null,
+					question: null,
+					answer: "",
+					grading_result: null,
+				},
+				"解释",
+				() => {},
+			),
+		).rejects.toThrow("连接中断");
+	});
+
 	test("parses submitForestQuizAttemptStream SSE events", async () => {
 		const sseChunks = [
 			'event: status\ndata: {"phase":"grading","message":"正在判题…"}\n\n',

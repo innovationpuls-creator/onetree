@@ -27,8 +27,11 @@ export function jwtAuth(
 		if (!match?.[1]) throw authInvalid();
 
 		let sub: unknown;
+		let authVersion: unknown;
 		try {
-			({ payload: { sub } } = await jwtVerify(match[1], key, { algorithms: ["HS256"] }));
+			const { payload } = await jwtVerify(match[1], key, { algorithms: ["HS256"] });
+			sub = payload.sub;
+			authVersion = payload.auth_version ?? 0;
 		} catch {
 			throw authInvalid();
 		}
@@ -36,6 +39,7 @@ export function jwtAuth(
 
 		const status = await backend.getUserAuthStatus(sub);
 		if (!status.exists) throw userNotFound();
+		if (!Number.isInteger(authVersion) || authVersion !== (status.auth_version ?? 0)) throw authInvalid();
 		if (!status.is_active) throw accountDisabled();
 
 		c.set("auth", { userUid: sub, role: status.role ?? "student" });

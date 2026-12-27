@@ -272,7 +272,7 @@ export function AdminKnowledgeBasePage({
 	);
 
 	const confirmSourceResult = useCallback(
-		async (sourceResult: KnowledgeBaseSourceResult) => {
+		async (sourceResult: KnowledgeBaseSourceResult, sourceId: string) => {
 			if (!token) return;
 			setBusy(true);
 			setError(null);
@@ -280,17 +280,49 @@ export function AdminKnowledgeBasePage({
 				const response = await knowledgeBaseApi.confirmSourceResult(
 					token,
 					sourceResult,
+					sourceId,
 				);
-				setTextbooks((current) => [response.textbook, ...current]);
+				setTextbooks((current) => [
+					response.textbook,
+					...current.filter(
+						(item) => item.textbook_id !== response.textbook.textbook_id,
+					),
+				]);
+				setEntries((current) =>
+					current.map((entry) => ({
+						...entry,
+						sourceResults: entry.sourceResults.map((item) =>
+							item.source_url === sourceResult.source_url
+								? {
+										...item,
+										already_imported: true,
+										textbook_id: response.textbook.textbook_id,
+									}
+								: item,
+						),
+					})),
+				);
+				setLastResponse((current) =>
+					current
+						? {
+								...current,
+								source_results: current.source_results?.map((item) =>
+									item.source_url === sourceResult.source_url
+										? {
+												...item,
+												already_imported: true,
+												textbook_id: response.textbook.textbook_id,
+											}
+										: item,
+								),
+							}
+						: current,
+				);
 				setSelectedTextbookId(response.textbook.textbook_id);
-				const queuedJob = await knowledgeBaseApi.runIngestionJob(
-					token,
-					response.job.job_id,
-				);
 				const job = await pollIngestionJobUntilTerminal(
 					knowledgeBaseApi,
 					token,
-					queuedJob,
+					response.job,
 				);
 				assertIngestionJobSucceeded(job);
 				await loadKnowledgeBase();

@@ -27,8 +27,8 @@ const FULL = [
 	"- 图片作答已作为附图随消息发送时，先说明你在图中实际看到的内容再讲解；必要时调用 read_chapter_learning_material 查阅本章讲解后再讲。",
 ].join("\n");
 
-const CODE_CHARS = 4000;
-const TEXT_CHARS = 1500;
+const CODE_CHARS = 8000;
+const TEXT_CHARS = 8000;
 const BRIEF_CHARS = 24000;
 const TYPE_LABELS: Record<string, string> = { single_choice: "单选题", code: "代码题", image_upload: "图片题", short_answer: "简答题" };
 
@@ -101,7 +101,7 @@ function gradedBrief(material: ForestMaterial, focusId: string | null, shelf: Im
 		`总分 ${attempt.score}/100，${attempt.passed ? "已通过" : "未通过"}。`,
 	];
 	if (text(grading.summary)) lines.push(`判题总评：${text(grading.summary, 3000)}`);
-	questions.forEach((q, i) => {
+	questions.map((q, i) => ({ q, i })).sort((a, b) => Number(text(b.q.question_id) === focusId) - Number(text(a.q.question_id) === focusId)).forEach(({ q, i }) => {
 		const id = text(q.question_id);
 		const r = results.get(id);
 		lines.push(

@@ -41,6 +41,11 @@ export interface AdminAccountApi {
 		uid: string,
 		payload: AdminAccountPayload,
 	): Promise<AuthUser>;
+	resetPassword(
+		token: string,
+		uid: string,
+		password: string,
+	): Promise<AuthUser>;
 	deleteAccount(token: string, uid: string): Promise<void>;
 	batchAccounts(
 		token: string,
@@ -98,6 +103,16 @@ export const adminApi: AdminAccountApi = {
 			method: "PUT",
 			body: JSON.stringify(payload),
 		});
+	},
+	resetPassword(token: string, uid: string, password: string) {
+		return requestAdmin<AuthUser>(
+			token,
+			`/api/admin/accounts/${uid}/password`,
+			{
+				method: "PUT",
+				body: JSON.stringify({ password }),
+			},
+		);
 	},
 	deleteAccount(token: string, uid: string) {
 		return requestAdmin<void>(token, `/api/admin/accounts/${uid}`, {

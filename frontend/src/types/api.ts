@@ -330,6 +330,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	"/api/admin/accounts/{uid}/password": {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		/** Reset Password */
+		put: operations["reset_password_api_admin_accounts__uid__password_put"];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	"/api/admin/program": {
 		parameters: {
 			query?: never;
@@ -1128,6 +1145,11 @@ export interface components {
 			/** Failures */
 			failures?: components["schemas"]["AdminAccountImportFailure"][];
 		};
+		/** AdminAccountPasswordRequest */
+		AdminAccountPasswordRequest: {
+			/** Password */
+			password: string;
+		};
 		/** AdminAccountUpdateRequest */
 		AdminAccountUpdateRequest: {
 			/** Username */
@@ -1747,6 +1769,8 @@ export interface components {
 		};
 		/** KnowledgeBaseSourceConfirmRequest */
 		KnowledgeBaseSourceConfirmRequest: {
+			/** Source Id */
+			source_id: string;
 			source_result: components["schemas"]["KnowledgeBaseSourceResult"];
 		};
 		/** KnowledgeBaseSourceConfirmResponse */
@@ -3585,6 +3609,41 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content?: never;
+			};
+			/** @description Validation Error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["HTTPValidationError"];
+				};
+			};
+		};
+	};
+	reset_password_api_admin_accounts__uid__password_put: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				uid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				"application/json": components["schemas"]["AdminAccountPasswordRequest"];
+			};
+		};
+		responses: {
+			/** @description Successful Response */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["UserRead"];
+				};
 			};
 			/** @description Validation Error */
 			422: {

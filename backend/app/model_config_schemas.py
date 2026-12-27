@@ -26,7 +26,14 @@ SceneName = Literal[
 ]
 
 TOOL_SCENES: frozenset[str] = frozenset(
-    {"chat_profile", "path_outline", "growth_report"}
+    {
+        "chat_profile",
+        "path_outline",
+        "course_resources",
+        "quiz_vision",
+        "growth_report",
+        "kb_search",
+    }
 )
 VISION_SCENES: frozenset[str] = frozenset({"quiz_vision"})
 ADMIN_ONLY_SCENES: frozenset[str] = frozenset({"kb_translate", "kb_search"})

@@ -688,3 +688,57 @@ def test_submit_forest_quiz_attempt_stream_api_done_data_next_course(
     assert "canopy_overview" in done_data
     assert done_data["next_unlocked_chapter_id"] is None
     assert done_data["next_course_id"] == "year_3_course_3"
+
+
+def test_generation_rejects_subsection_change_during_model_call(tmp_path: Path) -> None:
+    import copy
+
+    database_url = postgresql_test_url(tmp_path, "forest-subsection-race")
+    client = TestClient(create_app(database_url=database_url))
+    uid = _seed_forest_data(database_url)
+    engine = create_engine(database_url)
+    with Session(engine) as session:
+        row = session.get(UserCourseKnowledgeOutline, (uid, "year_3_course_2"))
+        outline = copy.deepcopy(row.outline_data)
+        outline["sections"].append(
+            {
+                "section_id": "1.1",
+                "parent_section_id": "1",
+                "title": "旧小节",
+                "order_index": 1,
+            }
+        )
+        row.outline_data = outline
+        session.add(row)
+        session.commit()
+
+    async def fake_generate_questions(*_args, **_kwargs):
+        with Session(engine) as session:
+            row = session.get(UserCourseKnowledgeOutline, (uid, "year_3_course_2"))
+            outline = copy.deepcopy(row.outline_data)
+            outline["sections"][-1]["title"] = "更新的小节"
+            row.outline_data = outline
+            session.add(row)
+            session.commit()
+        return [
+            {
+                "question_id": "q1",
+                "type": "single_choice",
+                "prompt": "题目",
+                "options": [],
+                "points": 100,
+            }
+        ]
+
+    with patch("app.api.forest.generate_quiz_questions", fake_generate_questions):
+        response = client.post(
+            "/api/forest/courses/year_3_course_2/chapters/1/quiz/generate",
+            json={"regenerate": False},
+            headers=_auth_headers(uid),
+        )
+    assert response.status_code == 409
+    with Session(engine) as session:
+        assert (
+            session.exec(select(ChapterQuiz).where(ChapterQuiz.user_uid == uid)).first()
+            is None
+        )

@@ -198,7 +198,19 @@ describe("AdminKnowledgeBasePage", () => {
 				selected_source_result_id: "source-result-ods-python",
 				textbook_hits: [],
 				gap_hits: [],
-				source_results: [sourceResult],
+				source_results: [
+					sourceResult,
+					{
+						...sourceResult,
+						source_result_id: "source-second",
+						title: "第二候选",
+						language: "zh",
+						source_type: "html",
+						parseability_reason: "另一来源",
+						source_url: "https://example.test/second.pdf",
+						is_recommended: false,
+					},
+				],
 			}),
 			confirmSourceResult: vi.fn().mockResolvedValue({
 				textbook,
@@ -274,6 +286,9 @@ describe("AdminKnowledgeBasePage", () => {
 				name: "确认解析 Open Data Structures",
 			}),
 		).toHaveLength(1);
+		fireEvent.change(screen.getByLabelText("准入来源 Open Data Structures"), {
+			target: { value: "source-1" },
+		});
 		fireEvent.click(
 			screen.getAllByRole("button", {
 				name: "确认解析 Open Data Structures",
@@ -283,14 +298,10 @@ describe("AdminKnowledgeBasePage", () => {
 			expect(api.confirmSourceResult).toHaveBeenCalledWith(
 				"token-1",
 				sourceResult,
+				"source-1",
 			);
 		});
-		await waitFor(
-			() => {
-				expect(api.runIngestionJob).toHaveBeenCalledWith("token-1", "job-1");
-			},
-			{ timeout: 4_000 },
-		);
+		expect(api.runIngestionJob).not.toHaveBeenCalled();
 		await waitFor(
 			() => {
 				expect(api.getIngestionJob).toHaveBeenCalledWith("token-1", "job-1");

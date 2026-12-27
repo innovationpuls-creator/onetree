@@ -101,7 +101,7 @@ class HttpAiGatewayClient:
             self._post(
                 "/internal/cache/invalidate-user-model-config", {"user_uid": user_uid}
             )
-        except AiGatewayUnavailableError as exc:
+        except (AiGatewayUnavailableError, AiGatewayHttpError) as exc:
             logger.warning(
                 "model_config_cache_invalidate_failed",
                 extra={"user_uid": user_uid, "reason": str(exc)},
@@ -110,7 +110,10 @@ class HttpAiGatewayClient:
     def get_builtin_capabilities(
         self, refs: list[dict[str, str]]
     ) -> dict[str, dict[str, bool]]:
-        result = self._post("/internal/models/capabilities", {"refs": refs})
+        try:
+            result = self._post("/internal/models/capabilities", {"refs": refs})
+        except AiGatewayHttpError as exc:
+            raise AiGatewayUnavailableError("capability lookup failed") from exc
         capabilities = result.get("capabilities")
         return capabilities if isinstance(capabilities, dict) else {}
 

@@ -791,6 +791,61 @@
 				}
 			}
 		},
+		"/api/admin/accounts/{uid}/password": {
+			"put": {
+				"tags": ["admin"],
+				"summary": "Reset Password",
+				"operationId": "reset_password_api_admin_accounts__uid__password_put",
+				"security": [
+					{
+						"HTTPBearer": []
+					}
+				],
+				"parameters": [
+					{
+						"name": "uid",
+						"in": "path",
+						"required": true,
+						"schema": {
+							"type": "string",
+							"title": "Uid"
+						}
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/AdminAccountPasswordRequest"
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Successful Response",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/UserRead"
+								}
+							}
+						}
+					},
+					"422": {
+						"description": "Validation Error",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/HTTPValidationError"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/api/admin/program": {
 			"get": {
 				"tags": ["admin"],
@@ -2923,6 +2978,19 @@
 				"required": ["created", "updated", "failed"],
 				"title": "AdminAccountImportResponse"
 			},
+			"AdminAccountPasswordRequest": {
+				"properties": {
+					"password": {
+						"type": "string",
+						"maxLength": 128,
+						"minLength": 6,
+						"title": "Password"
+					}
+				},
+				"type": "object",
+				"required": ["password"],
+				"title": "AdminAccountPasswordRequest"
+			},
 			"AdminAccountUpdateRequest": {
 				"properties": {
 					"username": {
@@ -4361,12 +4429,18 @@
 			},
 			"KnowledgeBaseSourceConfirmRequest": {
 				"properties": {
+					"source_id": {
+						"type": "string",
+						"maxLength": 64,
+						"minLength": 1,
+						"title": "Source Id"
+					},
 					"source_result": {
 						"$ref": "#/components/schemas/KnowledgeBaseSourceResult"
 					}
 				},
 				"type": "object",
-				"required": ["source_result"],
+				"required": ["source_id", "source_result"],
 				"title": "KnowledgeBaseSourceConfirmRequest"
 			},
 			"KnowledgeBaseSourceConfirmResponse": {

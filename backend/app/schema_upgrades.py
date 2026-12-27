@@ -56,6 +56,21 @@ def run_schema_upgrades(engine: Engine) -> None:
         _create_knowledge_base_tables(connection, table_names)
         if not table_names:
             return
+        if "user" in table_names and "auth_version" not in {
+            column["name"] for column in inspector.get_columns("user")
+        }:
+            connection.execute(
+                text(
+                    'ALTER TABLE "user" ADD COLUMN auth_version INTEGER '
+                    "NOT NULL DEFAULT 0"
+                )
+            )
+        if "cultivationprogram" in table_names and "draft_courses" not in {
+            column["name"] for column in inspector.get_columns("cultivationprogram")
+        }:
+            connection.execute(
+                text("ALTER TABLE cultivationprogram ADD COLUMN draft_courses JSONB")
+            )
         inspector.clear_cache()
 
         def invalidate_after_ddl(_conn, _cursor, statement, _params, _context, _many):

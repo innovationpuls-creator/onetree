@@ -11,7 +11,7 @@ from sqlalchemy.engine import URL, Engine, make_url
 from sqlmodel import Session, SQLModel, create_engine, select
 from starlette.concurrency import run_in_threadpool
 
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.models import User
 from app.schema_upgrades import migrate_removed_learning_path_table, run_schema_upgrades
 
@@ -176,7 +176,9 @@ def _ensure_admin_user(session: Session) -> None:
         existing.username = admin_username
         existing.role = "admin"
         existing.provider = "password"
-        existing.password_hash = hash_password(admin_password)
+        if not verify_password(admin_password, existing.password_hash):
+            existing.password_hash = hash_password(admin_password)
+            existing.auth_version += 1
         session.add(existing)
         session.commit()
         return

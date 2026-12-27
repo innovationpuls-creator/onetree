@@ -244,6 +244,7 @@ def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  #
             questions,
             regenerate=payload.regenerate,
             expected_chapter=quiz_session.chapter,
+            expected_material=material,
         )
 
     @router.post("/quizzes/{quiz_id}/attempts", response_model=ForestAttemptRead)

@@ -9,6 +9,7 @@ from sqlalchemy import (
     Computed,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -91,6 +92,9 @@ class User(SQLModel, table=True):
     class_name: str = Field(default="", index=True, max_length=128)
     provider: str = Field(default="password", index=True, max_length=32)
     password_hash: str | None = Field(default=None, max_length=128)
+    auth_version: int = Field(
+        default=0, sa_column=Column(Integer, nullable=False, server_default=text("0"))
+    )
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -114,6 +118,9 @@ class CultivationProgram(SQLModel, table=True):
     major: str = Field(index=True, max_length=128)
     class_name: str = Field(index=True, max_length=128)
     courses: list = Field(default_factory=list, sa_column=Column(_jsonb))
+    draft_courses: list | None = Field(
+        default=None, sa_column=Column(_jsonb, nullable=True)
+    )
     published_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

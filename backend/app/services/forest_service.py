@@ -397,6 +397,7 @@ def generate_or_read_quiz(
     *,
     regenerate: bool,
     expected_chapter: dict | None = None,
+    expected_material: dict | None = None,
 ) -> ForestQuizRead:
     quiz_session = read_forest_quiz_session(
         session, user_uid, course_node_id, chapter_id
@@ -416,6 +417,16 @@ def generate_or_read_quiz(
         raise HTTPException(
             status_code=409, detail="课程或章节内容已更新，请重新生成测验"
         )
+    if expected_material is not None:
+        from app.services.forest_ai_service import quiz_generation_material
+
+        if (
+            quiz_generation_material(session, user_uid, course_node_id, current_chapter)
+            != expected_material
+        ):
+            raise HTTPException(
+                status_code=409, detail="课程或章节内容已更新，请重新生成测验"
+            )
     if not _chapter_is_available(
         session,
         user_uid,

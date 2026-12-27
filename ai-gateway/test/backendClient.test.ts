@@ -108,7 +108,7 @@ describe("backend client", () => {
 	});
 
 	it("encodes the user uid in the path", async () => {
-		const fetchImpl = vi.fn(async () => json({ user_uid: "a/b", exists: true, role: "student", is_active: true }));
+		const fetchImpl = vi.fn(async () => json({ user_uid: "a/b", exists: true, role: "student", is_active: true, auth_version: 0 }));
 		const { client: c } = client(fetchImpl as unknown as typeof fetch);
 		await c.getUserAuthStatus("a/b");
 		expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toContain("/users/a%2Fb/auth-status");

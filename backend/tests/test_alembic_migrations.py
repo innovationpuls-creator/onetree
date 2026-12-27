@@ -87,7 +87,7 @@ def test_empty_schema_upgrades_to_alembic_head(tmp_path: Path) -> None:
     assert table_names == set(SQLModel.metadata.tables) | {"alembic_version"}
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0016_weakness_section_source"
+        assert revision.scalar_one() == "0018_program_draft"
         column = connection.execute(
             text(
                 "SELECT is_nullable, column_default "
@@ -120,7 +120,7 @@ def test_alembic_prefers_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0016_weakness_section_source"
+        assert revision.scalar_one() == "0018_program_draft"
 
 
 def test_programmatic_alembic_config_precedes_database_url_environment(
@@ -142,7 +142,7 @@ def test_programmatic_alembic_config_precedes_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0016_weakness_section_source"
+        assert revision.scalar_one() == "0018_program_draft"
 
 
 def test_ingestion_job_lease_migration_preserves_existing_job(
@@ -620,3 +620,52 @@ def test_unversioned_schema_repairs_model_config_owner_foreign_keys(
 
     _assert_model_config_owner_delete_action(engine, "CASCADE")
     assert _model_config_snapshot(engine) == before
+
+
+def test_actual_historical_unversioned_baseline_upgrades(tmp_path: Path) -> None:
+    from app.migration_state import inspect_schema_state, migrate_to_head
+    from migrations.historical_baseline import SQLModel as HistoricalSQLModel
+
+    engine = create_engine(postgresql_test_url(tmp_path, "alembic-original-baseline"))
+    HistoricalSQLModel.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO "user" (uid, username, identifier, role, school, major, '
+                "class_name, provider, is_active, created_at, updated_at) "
+                "VALUES ('history', '历史', 'history@example.com', 'student', '', '', "
+                "'', 'password', true, now(), now())"
+            )
+        )
+    assert inspect_schema_state(engine) == "baseline_unversioned"
+    migrate_to_head(engine)
+    assert inspect_schema_state(engine) == "versioned"
+    inspector = inspect(engine)
+    assert set(inspector.get_table_names()) == set(SQLModel.metadata.tables) | {
+        "alembic_version"
+    }
+    for name, table in SQLModel.metadata.tables.items():
+        assert {col["name"] for col in inspector.get_columns(name)} == set(
+            table.columns.keys()
+        ), name
+    with Session(engine) as session:
+        assert session.get(User, "history").auth_version == 0
+
+
+def test_previous_current_unversioned_schema_upgrades(tmp_path: Path) -> None:
+    from app.migration_state import inspect_schema_state, migrate_to_head
+
+    engine = create_engine(postgresql_test_url(tmp_path, "alembic-old-current"))
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE "user" DROP COLUMN auth_version'))
+        connection.execute(
+            text("ALTER TABLE cultivationprogram DROP COLUMN draft_courses")
+        )
+    assert inspect_schema_state(engine) == "previous_unversioned"
+    migrate_to_head(engine)
+    assert inspect_schema_state(engine) == "versioned"
+    assert {c["name"] for c in inspect(engine).get_columns("user")} >= {"auth_version"}
+    assert {c["name"] for c in inspect(engine).get_columns("cultivationprogram")} >= {
+        "draft_courses"
+    }

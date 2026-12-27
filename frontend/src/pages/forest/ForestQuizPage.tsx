@@ -58,6 +58,17 @@ import "./forest-quiz.css";
 export function ForestQuizPage() {
 	const { courseNodeId } = useParams<{ courseNodeId: string }>();
 	const [searchParams] = useSearchParams();
+	const { user } = useAuth();
+	return (
+		<ForestQuizPageContent
+			key={`${user?.uid}/${courseNodeId}/${searchParams.get("chapter_id")}`}
+		/>
+	);
+}
+
+function ForestQuizPageContent() {
+	const { courseNodeId } = useParams<{ courseNodeId: string }>();
+	const [searchParams] = useSearchParams();
 	const { token, user } = useAuth();
 	// 只有“减少动效”档才收掉位移；低配档仍由框架内的动词自己降级。
 	const reduceMotion = useMotionTier() === "minimal";

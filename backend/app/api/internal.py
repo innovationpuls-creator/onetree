@@ -218,7 +218,7 @@ def create_internal_router(  # noqa: C901
         return JSONResponse(content={"status": "ok", "database": "connected"})
 
     @router.get("/users/{user_uid}/auth-status")
-    def user_auth_status(user_uid: str) -> dict[str, str | bool | None]:
+    def user_auth_status(user_uid: str) -> dict[str, str | bool | int | None]:
         with Session(engine) as session:
             user = session.exec(select(User).where(User.uid == user_uid)).first()
             if user is None:
@@ -233,6 +233,7 @@ def create_internal_router(  # noqa: C901
                 "exists": True,
                 "role": user.role,
                 "is_active": user.is_active,
+                "auth_version": user.auth_version,
             }
 
     @router.get("/users/{user_uid}/model-runtime-config")

@@ -1513,3 +1513,107 @@ def test_admin_batch_delete_rolls_back_cascades_on_commit_failure(
         assert session.get(UserYearLearningPath, ("configured", "year_1")) is not None
         for row in rows:
             assert session.exec(select(type(row))).one().user_uid == "configured"
+
+
+def test_password_reset_revokes_old_tokens(tmp_path: Path, monkeypatch) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    admin = login_token(client, "13297540721", "123456")
+    admin_headers = {"Authorization": f"Bearer {admin}"}
+    created = client.post(
+        "/api/admin/accounts",
+        headers=admin_headers,
+        json={
+            "username": "student",
+            "identifier": "reset@example.com",
+            "password": "oldpassword",
+            "role": "student",
+            "is_active": True,
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    )
+    assert created.status_code == 201
+    old = login_token(client, "reset@example.com", "oldpassword")
+    old_headers = {"Authorization": f"Bearer {old}"}
+    assert client.get("/api/auth/me", headers=old_headers).status_code == 200
+    reset = client.put(
+        f"/api/admin/accounts/{created.json()['uid']}/password",
+        headers=admin_headers,
+        json={"password": "newpassword"},
+    )
+    assert reset.status_code == 200
+    assert client.get("/api/auth/me", headers=old_headers).status_code == 401
+    new = login_token(client, "reset@example.com", "newpassword")
+    assert (
+        client.get(
+            "/api/auth/me", headers={"Authorization": f"Bearer {new}"}
+        ).status_code
+        == 200
+    )
+
+
+def test_login_racing_password_reset_cannot_issue_current_version_token(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.services import auth_service
+
+    client = make_client(tmp_path, monkeypatch)
+    admin_headers = {
+        "Authorization": f"Bearer {login_token(client, '13297540721', '123456')}"
+    }
+    created = client.post(
+        "/api/admin/accounts",
+        headers=admin_headers,
+        json={
+            "username": "student",
+            "identifier": "race@example.com",
+            "password": "oldpassword",
+            "role": "student",
+            "is_active": True,
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    ).json()
+    verified, proceed = Event(), Event()
+    original_verify = auth_service.verify_password
+
+    def wait_after_verify(password, password_hash):
+        result = original_verify(password, password_hash)
+        if password == "oldpassword":
+            verified.set()
+            assert proceed.wait(10)
+        return result
+
+    monkeypatch.setattr(auth_service, "verify_password", wait_after_verify)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        login = executor.submit(
+            client.post,
+            "/api/auth/login",
+            json={"account": "race@example.com", "password": "oldpassword"},
+        )
+        assert verified.wait(10)
+        reset = executor.submit(
+            client.put,
+            f"/api/admin/accounts/{created['uid']}/password",
+            headers=admin_headers,
+            json={"password": "newpassword"},
+        )
+        try:
+            assert not reset.done()
+        finally:
+            proceed.set()
+        login_response = login.result(timeout=10)
+        assert reset.result(timeout=10).status_code == 200
+    assert login_response.status_code == 200
+    old_token = login_response.json()["access_token"]
+    assert (
+        client.get(
+            "/api/auth/me", headers={"Authorization": f"Bearer {old_token}"}
+        ).status_code
+        == 401
+    )
