@@ -509,6 +509,13 @@ class KnowledgeGapNotice(SQLModel, table=True):
 
 class KnowledgeBaseIngestionJob(SQLModel, table=True):
     __table_args__ = (
+        Index(
+            "uq_kb_ingestion_active_textbook_type",
+            "textbook_id",
+            "job_type",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
         CheckConstraint(
             _check_in_values("status", KNOWLEDGE_BASE_INGESTION_JOB_STATUS_VALUES),
             name="ck_knowledgebaseingestionjob_status",

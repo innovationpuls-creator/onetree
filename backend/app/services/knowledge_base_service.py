@@ -244,17 +244,34 @@ def create_knowledge_base_ingestion_job(
     textbook_id: str,
     triggered_by_uid: str | None = None,
 ) -> KnowledgeBaseIngestionJob:
-    textbook = _lock_ingestible_textbook(session, textbook_id)
-    return _create_ingestion_job_for_locked_textbook(
-        session, textbook.textbook_id, triggered_by_uid
-    )
+    """Return the textbook's queued or running organize job, or queue one.
+
+    Creators wait for each other on the textbook row lock, so a later one reads
+    the job an earlier one committed. A partial unique index backs this up.
+    """
+    _lock_ingestible_textbook(session, textbook_id)
+    job = session.exec(
+        select(KnowledgeBaseIngestionJob)
+        .where(
+            KnowledgeBaseIngestionJob.textbook_id == textbook_id,
+            KnowledgeBaseIngestionJob.job_type == "agent_organize",
+            KnowledgeBaseIngestionJob.status.in_(ACTIVE_INGESTION_JOB_STATUSES),
+        )
+        .execution_options(populate_existing=True)
+    ).first()
+    if job is None:
+        job = _add_ingestion_job(session, textbook_id, triggered_by_uid)
+    session.commit()
+    session.refresh(job)
+    return job
 
 
-def _create_ingestion_job_for_locked_textbook(
+def _add_ingestion_job(
     session: Session,
     textbook_id: str,
-    triggered_by_uid: str | None = None,
+    triggered_by_uid: str | None,
 ) -> KnowledgeBaseIngestionJob:
+    """Add a queued job; the caller holds the textbook row lock and commits."""
     job = KnowledgeBaseIngestionJob(
         job_id=_new_id("job"),
         textbook_id=textbook_id,
@@ -264,8 +281,6 @@ def _create_ingestion_job_for_locked_textbook(
         triggered_by_uid=triggered_by_uid,
     )
     session.add(job)
-    session.commit()
-    session.refresh(job)
     return job
 
 
@@ -1012,70 +1027,6 @@ def _translate_english_sections_concurrently(
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
     return translated_by_section_id
-
-
-def run_textbook_source_ingestion_for_textbook(
-    session: Session,
-    textbook_id: str,
-) -> KnowledgeBaseIngestionJob:
-    _lock_ingestible_textbook(session, textbook_id)
-    running_job = session.exec(
-        select(KnowledgeBaseIngestionJob)
-        .where(
-            KnowledgeBaseIngestionJob.textbook_id == textbook_id,
-            KnowledgeBaseIngestionJob.job_type == "agent_organize",
-            KnowledgeBaseIngestionJob.status == "running",
-        )
-        .order_by(KnowledgeBaseIngestionJob.created_at.desc())
-    ).first()
-    if running_job is not None:
-        session.rollback()
-        raise ValueError("教材整理任务正在运行。")
-
-    queued_job = session.exec(
-        select(KnowledgeBaseIngestionJob)
-        .where(
-            KnowledgeBaseIngestionJob.textbook_id == textbook_id,
-            KnowledgeBaseIngestionJob.job_type == "agent_organize",
-            KnowledgeBaseIngestionJob.status == "queued",
-        )
-        .order_by(KnowledgeBaseIngestionJob.created_at.desc())
-    ).first()
-    if queued_job is not None:
-        job_id = queued_job.job_id
-        # Release the textbook lock before start locks job -> textbook.
-        session.rollback()
-    else:
-        job_id = _create_ingestion_job_for_locked_textbook(session, textbook_id).job_id
-    return run_textbook_source_ingestion(session, job_id)
-
-
-def queue_textbook_source_ingestion_for_textbook(
-    session: Session,
-    textbook_id: str,
-    triggered_by_uid: str | None = None,
-) -> KnowledgeBaseIngestionJob:
-    _lock_ingestible_textbook(session, textbook_id)
-    active_job = session.exec(
-        select(KnowledgeBaseIngestionJob)
-        .where(
-            KnowledgeBaseIngestionJob.textbook_id == textbook_id,
-            KnowledgeBaseIngestionJob.job_type == "agent_organize",
-            KnowledgeBaseIngestionJob.status.in_(ACTIVE_INGESTION_JOB_STATUSES),
-        )
-        .order_by(KnowledgeBaseIngestionJob.created_at.desc())
-        .execution_options(populate_existing=True)
-    ).first()
-    if active_job is not None and active_job.status == "running":
-        session.rollback()
-        raise ValueError("教材整理任务正在运行。")
-    if active_job is not None:
-        session.rollback()
-        session.refresh(active_job)
-        return active_job
-    return _create_ingestion_job_for_locked_textbook(
-        session, textbook_id, triggered_by_uid
-    )
 
 
 def _has_active_ingestion_job(session: Session, textbook_id: str) -> bool:

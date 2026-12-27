@@ -19,7 +19,6 @@ from app.services.knowledge_base_service import (
     complete_knowledge_base_ingestion_job,
     create_knowledge_base_ingestion_job,
     publish_textbook,
-    queue_textbook_source_ingestion_for_textbook,
     run_claimed_textbook_source_ingestion,
     run_textbook_source_ingestion,
 )
@@ -1072,8 +1071,9 @@ def test_queue_ingestion_refreshes_cached_queued_job_status(tmp_path: Path) -> N
             claimed = claim_next_ingestion_job(side_session, "worker-1", now)
             assert claimed is not None
             assert claimed.status == "running"
-        with pytest.raises(ValueError, match="教材整理任务正在运行。"):
-            queue_textbook_source_ingestion_for_textbook(session, "textbook-worker")
+        returned = create_knowledge_base_ingestion_job(session, "textbook-worker")
+        assert returned.job_id == job.job_id
+        assert returned.status == "running"
 
 
 def test_concurrent_delete_create_and_claim_have_no_deadlock(

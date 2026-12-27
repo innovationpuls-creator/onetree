@@ -66,7 +66,6 @@ from app.services.knowledge_base_service import (
     lock_ingestion_jobs_for_textbook,
     lock_textbook_for_update,
     publish_textbook,
-    queue_textbook_source_ingestion_for_textbook,
     textbook_payload_covers_topic,
     upsert_structured_textbook,
 )
@@ -363,9 +362,7 @@ def _register_ingestion_job_routes(
         session: Session = Depends(session_dependency),
     ) -> KnowledgeBaseIngestionJob:
         try:
-            return queue_textbook_source_ingestion_for_textbook(
-                session, textbook_id, admin.uid
-            )
+            return create_knowledge_base_ingestion_job(session, textbook_id, admin.uid)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
