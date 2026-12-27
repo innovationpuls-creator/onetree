@@ -19,9 +19,9 @@ from app.services.course_knowledge_service import get_user_course_knowledge_outl
 from app.services.forest_progress_service import (
     attempt_weak_points,
     chapter_summary,
+    graded_weak_points,
     next_steps_for_progress,
     quiz_version,
-    weak_point_counts,
     weak_point_section_refs,
 )
 from app.services.forest_progress_service import (
@@ -566,7 +566,7 @@ def _analyze_weakness(
     questions: list[dict],
     grading_result: dict,
 ) -> list[ChapterWeakness]:
-    weak_points = weak_point_counts(questions, grading_result)
+    weak_points = graded_weak_points(questions, grading_result)
     if not weak_points:
         return []
 
@@ -574,10 +574,8 @@ def _analyze_weakness(
     outline = get_user_course_knowledge_outline(session, user_uid, course_node_id)
     year_paths = get_all_year_learning_paths(session, user_uid)
 
-    weaknesses = []
-    for kp_id, count in weak_points.items():
-        severity = min(3, count)
-        kp_name = _resolve_knowledge_point_name(
+    names = {
+        kp_id: _resolve_knowledge_point_name(
             session,
             user_uid,
             course_node_id,
@@ -586,18 +584,23 @@ def _analyze_weakness(
             year_paths=year_paths,
             preloaded=True,
         )
+        for kp_id in dict.fromkeys(point["knowledge_point_id"] for point in weak_points)
+    }
+    weaknesses = []
+    for point in weak_points:
+        kp_id = point["knowledge_point_id"]
         weakness = ChapterWeakness(
             weakness_id=make_id("weakness"),
             user_uid=user_uid,
             course_node_id=course_node_id,
             chapter_id=chapter_id,
+            source_section_id=point["source_section_id"] or None,
             knowledge_point_id=kp_id,
-            knowledge_point_name=kp_name,
-            severity=severity,
+            knowledge_point_name=names[kp_id],
+            severity=point["severity"],
         )
         session.add(weakness)
         weaknesses.append(weakness)
-
     return weaknesses
 
 

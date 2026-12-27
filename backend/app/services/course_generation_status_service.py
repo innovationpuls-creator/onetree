@@ -39,6 +39,7 @@ class CourseGenerationStatus:
     message: str
     lease_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     renewed_at: float = field(default_factory=time.monotonic)
+    section_weaknesses: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def expired(self, now: float) -> bool:
         return now - self.renewed_at >= LEASE_TTL_SECONDS
@@ -71,16 +72,22 @@ def has_active_course_generation_lease(
 
 def assert_course_generation_lease(
     user_uid: str, course_node_id: str, chapter_section_id: str, lease_id: str
-) -> None:
-    """Require an active matching lease; raises ``ChapterLeaseLostError`` otherwise."""
-    if not has_active_course_generation_lease(
-        user_uid, course_node_id, chapter_section_id, lease_id
-    ):
-        raise ChapterLeaseLostError(LEASE_LOST_MESSAGE)
+) -> CourseGenerationStatus:
+    """Return the active matching lease; raise ``ChapterLeaseLostError`` otherwise."""
+    key = (user_uid, course_node_id, chapter_section_id)
+    with _LOCK:
+        running = _RUNNING.get(key)
+        if running is None or not _is_active_lease(running, lease_id, time.monotonic()):
+            raise ChapterLeaseLostError(LEASE_LOST_MESSAGE)
+        return running
 
 
 def start_course_generation(
-    user_uid: str, course_node_id: str, chapter_section_id: str
+    user_uid: str,
+    course_node_id: str,
+    chapter_section_id: str,
+    *,
+    section_weaknesses: dict[str, dict[str, str]] | None = None,
 ) -> CourseGenerationStatus:
     """Take the chapter lease; raises ``ValueError`` while a live run holds it."""
     key = (user_uid, course_node_id, chapter_section_id)
@@ -89,6 +96,7 @@ def start_course_generation(
         course_node_id=course_node_id,
         chapter_section_id=chapter_section_id,
         message="AI 正在生成本章教学内容。",
+        section_weaknesses=section_weaknesses or {},
     )
     with _LOCK:
         running = _RUNNING.get(key)
@@ -110,8 +118,7 @@ def renew_course_generation(
     now = time.monotonic()
     with _LOCK:
         running = _RUNNING.get(key)
-        if _is_active_lease(running, lease_id, now):
-            assert running is not None
+        if running is not None and running.lease_id == lease_id and lease_id:
             _RUNNING[key] = replace(running, renewed_at=now)
             return True
         if running is not None and not running.expired(now):
@@ -141,15 +148,16 @@ def finish_course_generation(
 
 
 def get_course_generation_status(
-    user_uid: str, course_node_id: str
+    user_uid: str, course_node_id: str, *, chapter_id: str | None = None
 ) -> CourseGenerationStatus | None:
-    """The live run of a course, if any; expired leases do not count as running."""
+    """Find a live course run, optionally scoped to one chapter."""
     now = time.monotonic()
     with _LOCK:
-        for (running_user, running_course, _chapter), status in _RUNNING.items():
+        for (running_user, running_course, chapter), status in _RUNNING.items():
             if (
                 running_user == user_uid
                 and running_course == course_node_id
+                and (chapter_id is None or chapter == chapter_id)
                 and not status.expired(now)
             ):
                 return status

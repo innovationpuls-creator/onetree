@@ -20,6 +20,7 @@ from app.models import (
     ChapterProgress,
     ChapterQuiz,
     ChapterQuizAttempt,
+    ChapterWeakness,
     User,
     UserCourseKnowledgeOutline,
     UserYearLearningPath,
@@ -359,6 +360,13 @@ def test_duplicate_knowledge_point_uses_only_explicit_source(tmp_path, source) -
     )
     assert weakness["section_id"] == source
     assert weakness["section_title"] == ("1.2 验收标准" if source else None)
+    with Session(create_engine(database_url)) as session:
+        stored_weakness = session.exec(
+            select(ChapterWeakness).where(
+                ChapterWeakness.knowledge_point_id == "功能边界"
+            )
+        ).one()
+        assert stored_weakness.source_section_id == source
     assert _session(client, "1")["weaknesses"] == done["weaknesses"]
     assert _leaf_progress(client)["1"]["weak_section_ids"] == (
         [source] if source else []

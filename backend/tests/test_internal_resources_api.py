@@ -7,6 +7,7 @@ from sqlmodel import Session
 
 from app.core.config import DEFAULT_INTERNAL_API_TOKEN
 from app.database import DEMO_USER_UID
+from app.models import ChapterWeakness, UserCourseKnowledgeOutline
 from app.orchestration.agents.course_resources import bilibili as bilibili_mod
 from app.services import course_generation_status_service as lock_service
 from app.services.leaf_service import read_leaf_course
@@ -841,6 +842,125 @@ def test_save_section_phase_rolls_back_when_lease_is_lost_before_commit(
     )
 
 
+def _add_weakness(
+    session: Session,
+    course_id: str,
+    weakness_id: str,
+    point: str,
+    *,
+    chapter_id="1",
+    source_section_id=None,
+) -> None:
+    session.add(
+        ChapterWeakness(
+            weakness_id=weakness_id,
+            user_uid=DEMO_USER_UID,
+            course_node_id=course_id,
+            chapter_id=chapter_id,
+            source_section_id=source_section_id,
+            knowledge_point_id=point,
+            knowledge_point_name=f"测验记录 {weakness_id}",
+        )
+    )
+
+
+def test_resource_publication_consumes_only_the_weaknesses_used_by_that_section(
+    outlined,
+    ctx,  # noqa: F811
+    monkeypatch,
+) -> None:
+    from app.orchestration.agents.course_resources import markdown as markdown_mod
+
+    monkeypatch.setattr(markdown_mod, "_score_generated_resources", lambda *_: None)
+    client, course_id, leaves = outlined
+    engine = ctx[1]
+    first, second = [sid for sid in leaves if sid.startswith("1.")]
+    with Session(engine) as session:
+        outline_row = session.get(
+            UserCourseKnowledgeOutline, (DEMO_USER_UID, course_id)
+        )
+        outline = _outline_snapshot(engine, course_id)
+        for section in outline["sections"]:
+            sid = section["section_id"]
+            if sid in (first, second):
+                section["key_knowledge_points"] = [f"point-{sid}", "shared"]
+        outline_row.outline_data = outline
+        _add_weakness(session, course_id, "first", f"point-{first}")
+        _add_weakness(session, course_id, "second", "shared", source_section_id=second)
+        _add_weakness(session, course_id, "ambiguous", "shared")
+        _add_weakness(session, course_id, "unknown", "unmapped")
+        _add_weakness(
+            session, course_id, "other-chapter", f"point-{first}", chapter_id="2"
+        )
+        _add_weakness(session, "another-course", "other-course", f"point-{first}")
+        session.commit()
+
+    def consumed(ids: list[str]) -> set[str]:
+        with Session(engine) as session:
+            return {wid for wid in ids if session.get(ChapterWeakness, wid).consumed}
+
+    lease = _prepare(client, course_id).json()["lease_id"]
+    with Session(engine) as session:
+        _add_weakness(session, course_id, "new-first", f"point-{first}")
+        _add_weakness(
+            session, course_id, "new-second", "shared", source_section_id=second
+        )
+        session.commit()
+
+    ids = [
+        "first",
+        "second",
+        "ambiguous",
+        "unknown",
+        "other-chapter",
+        "other-course",
+        "new-first",
+        "new-second",
+    ]
+    for sid, used in ((first, "first"), (second, "second")):
+        prompt = client.post(
+            _section_url(course_id, sid, "markdown/prompt"), headers=INTERNAL, json={}
+        )
+        prompt.raise_for_status()
+        context = prompt.json()["query"]
+        assert {wid for wid in ids if f"测验记录 {wid}" in context} == {used}
+        validated = client.post(
+            _section_url(course_id, sid, "markdown/validate"),
+            headers=INTERNAL,
+            json={"raw_output": GOOD_MARKDOWN},
+        )
+        validated.raise_for_status()
+        _save(
+            client,
+            course_id,
+            sid,
+            "markdown",
+            validated.json()["value"],
+            lease_id=lease,
+        ).raise_for_status()
+
+    assert consumed(ids) == set()
+    _save(
+        client, course_id, second, "animation", failure="动画生成失败。", lease_id=lease
+    ).raise_for_status()
+    _save(client, course_id, first, "compose", lease_id=lease).raise_for_status()
+    assert consumed(ids) == {"first"}
+    _finish(client, course_id, lease, succeeded_section_ids=[first]).raise_for_status()
+    assert consumed(ids) == {"first"}
+
+    retry = _prepare(client, course_id).json()
+    assert (
+        next(s for s in retry["sections"] if s["section_id"] == second)["checkpoints"][
+            "markdown"
+        ]
+        == "completed"
+    )
+    _save(
+        client, course_id, second, "compose", lease_id=retry["lease_id"]
+    ).raise_for_status()
+    assert consumed(ids) == {"first", "second"}
+
+
 def test_finish_generation_with_lost_or_expired_lease_skips_scoring_and_weaknesses(
     outlined,
     ctx,  # noqa: F811
@@ -898,13 +1018,13 @@ def test_finish_generation_with_lost_or_expired_lease_skips_scoring_and_weakness
     assert is_consumed() is False
     assert _prepare(client, course_id).json()["status"] == "busy"
 
-    # Run 2 finishes with the active lease: scores, consumes, and releases.
+    # A claimed success can trigger scoring but cannot consume any weakness.
     valid_finish = _finish(
         client, course_id, lease_2, succeeded_section_ids=[leaves[0]]
     )
     assert valid_finish.json() == {"released": True, "scored": True}
     assert scored_calls == [DEMO_USER_UID]
-    assert is_consumed() is True
+    assert is_consumed() is False
     assert _prepare(client, course_id).json()["status"] == "ready"
 
 
