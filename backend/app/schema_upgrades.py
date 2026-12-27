@@ -27,6 +27,7 @@ from app.models import (
     UserYearLearningPath,
     WorkerHeartbeat,
 )
+from migrations.model_config_owner_fks import set_model_config_owner_delete_action
 
 _KNOWLEDGE_BASE_TABLE_MODELS = (
     KnowledgeSource,
@@ -81,6 +82,7 @@ def run_schema_upgrades(engine: Engine) -> None:
             _upgrade_profile_json_storage(connection, inspector)
             _drop_removed_agent_conversation_table(connection, inspector)
             _drop_removed_textbook_embedding_column(connection, inspector)
+            set_model_config_owner_delete_action(connection, "CASCADE")
         finally:
             event.remove(connection, "after_cursor_execute", invalidate_after_ddl)
 

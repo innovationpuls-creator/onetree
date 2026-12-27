@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from psycopg2.errors import ForeignKeyViolation
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
 from app.core.security import hash_password
@@ -134,10 +135,7 @@ def delete_account(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="不能删除当前登录管理员",
         )
-    _ensure_no_owned_programs(session, [uid])
-    delete_user_learning_data(session, uid)
-    session.delete(user)
-    session.commit()
+    _delete_accounts(session, [user])
 
 
 def batch_accounts(
@@ -159,13 +157,7 @@ def batch_accounts(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="不能删除当前登录管理员",
                 )
-        _ensure_no_owned_programs(session, [user.uid for user in users])
-        for user in users:
-            delete_user_learning_data(session, user.uid)
-        session.flush()
-        for user in users:
-            session.delete(user)
-        session.commit()
+        _delete_accounts(session, users)
         return list_accounts(session)
 
     now = datetime.now(timezone.utc)
@@ -383,6 +375,26 @@ def export_accounts(session: Session) -> str:
             }
         )
     return output.getvalue()
+
+
+def _delete_accounts(session: Session, users: list[User]) -> None:
+    uids = [user.uid for user in users]
+    _ensure_no_owned_programs(session, uids)
+    try:
+        for uid in uids:
+            delete_user_learning_data(session, uid)
+        session.flush()
+        for user in users:
+            session.delete(user)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if not isinstance(exc.orig, ForeignKeyViolation):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="账号仍有关联数据，无法删除",
+        ) from exc
 
 
 def _ensure_no_owned_programs(session: Session, uids: list[str]) -> None:

@@ -19,6 +19,7 @@ from app.models import (
 )
 from app.schemas import LoginRequest
 from app.services.forest_service import generate_or_read_quiz
+from tests.personal_model_fixtures import personal_model_rows
 from tests.postgres import postgresql_test_url
 
 
@@ -1350,3 +1351,112 @@ def test_admin_import_savepoint_keeps_later_rows_after_failed_create(
         identifiers = set(session.exec(select(User.identifier)).all())
     assert {"create-before@example.com", "create-after@example.com"} <= identifiers
     assert "create-fail@example.com" not in identifiers
+
+
+def _seed_accounts(session: Session, *uids: str) -> None:
+    session.add_all(
+        User(uid=uid, username=uid, identifier=f"{uid}@example.test") for uid in uids
+    )
+    session.flush()
+
+
+@pytest.mark.parametrize(
+    "row_indices",
+    [(0,), (1,), (2,), (3,), (0, 1, 2, 3)],
+    ids=["provider", "custom-model", "preferences", "usage", "all"],
+)
+def test_admin_delete_cascades_personal_model_data(
+    tmp_path: Path, monkeypatch, row_indices: tuple[int, ...]
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    rows = personal_model_rows("to-delete")
+    with Session(engine) as session:
+        _seed_accounts(session, "to-delete", "keep")
+        session.add_all(rows[index] for index in row_indices)
+        session.add_all(personal_model_rows("keep"))
+        session.commit()
+
+    response = client.delete(
+        "/api/admin/accounts/to-delete", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.status_code == 204
+    with Session(engine) as session:
+        assert session.get(User, "to-delete") is None
+        assert session.get(User, "keep") is not None
+        for row in rows:
+            assert [record.user_uid for record in session.exec(select(type(row)))] == [
+                "keep"
+            ]
+
+
+def test_admin_batch_deletes_accounts_with_and_without_model_data(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    rows = personal_model_rows("configured")
+    with Session(engine) as session:
+        _seed_accounts(session, "configured", "unconfigured")
+        session.add_all(rows)
+        session.commit()
+
+    response = client.post(
+        "/api/admin/accounts/batch",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"action": "delete", "uids": ["configured", "unconfigured"]},
+    )
+
+    assert response.status_code == 200
+    with Session(engine) as session:
+        assert session.get(User, "configured") is None
+        assert session.get(User, "unconfigured") is None
+        for row in rows:
+            assert session.exec(select(type(row))).first() is None
+
+
+def test_admin_batch_delete_rolls_back_cascades_on_commit_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    rows = personal_model_rows("configured")
+    with Session(engine) as session:
+        _seed_accounts(session, "configured", "blocked")
+        session.add_all(rows)
+        session.add(
+            UserYearLearningPath(
+                user_uid="configured",
+                grade_year="year_1",
+                learning_topic="Test topic",
+                path_data={"grade_year": "year_1"},
+            )
+        )
+        # The foreign key is checked at commit, after the cascades have run.
+        session.exec(
+            text(
+                'CREATE TABLE retained_data (owner VARCHAR REFERENCES "user" (uid) '
+                "DEFERRABLE INITIALLY DEFERRED)"
+            )
+        )
+        session.exec(text("INSERT INTO retained_data (owner) VALUES ('blocked')"))
+        session.commit()
+
+    response = client.post(
+        "/api/admin/accounts/batch",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"action": "delete", "uids": ["configured", "blocked"]},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "账号仍有关联数据，无法删除"
+    with Session(engine) as session:
+        assert session.get(User, "configured") is not None
+        assert session.get(User, "blocked") is not None
+        assert session.get(UserYearLearningPath, ("configured", "year_1")) is not None
+        for row in rows:
+            assert session.exec(select(type(row))).one().user_uid == "configured"
