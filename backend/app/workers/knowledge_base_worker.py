@@ -22,6 +22,7 @@ from app.services.knowledge_base_service import (
     textbook_ingestion_block_reason,
 )
 from app.services.section_index_service import refresh_next_textbook
+from app.services.textbook_upload_storage import clean_pending_upload
 from app.services.worker_health_service import (
     record_worker_heartbeat,
 )
@@ -97,6 +98,7 @@ def run_worker(poll_seconds: float) -> None:
     while True:
         with Session(get_engine()) as session:
             _record_worker_heartbeat_safely(session, worker_id)
+            clean_pending_upload(session)
             job = claim_next_ingestion_job(
                 session, worker_id, datetime.now(timezone.utc)
             )
