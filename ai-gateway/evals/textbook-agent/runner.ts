@@ -131,7 +131,7 @@ function watched(library: Library, session: Session): Library {
 			readSection: (textbookId, sectionId, offset) => watch(backend.readSection(textbookId, sectionId, offset)),
 			async searchSections(query) {
 				const found = await watch(backend.searchSections(query));
-				if (found.mode !== "vector") session.broken ??= "搜索退回了全文检索，请检查嵌入服务";
+				if (found.mode !== "vector") session.broken ??= found.mode === "hybrid" ? "语义搜索只覆盖部分教材，请检查嵌入服务和索引" : "搜索退回了全文检索，请检查嵌入服务";
 				return found;
 			},
 		},

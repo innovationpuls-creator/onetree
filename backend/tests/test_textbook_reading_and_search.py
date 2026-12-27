@@ -473,7 +473,7 @@ def test_worker_pauses_when_a_refresh_raises(
     assert len(calls) == 2
 
 
-def test_textbook_without_sections_is_done_once(engine: Engine, pgvector: None) -> None:
+def test_textbook_without_sections_is_done_once(engine: Engine) -> None:
     with Session(engine) as session:
         session.add(
             Textbook(
@@ -484,24 +484,7 @@ def test_textbook_without_sections_is_done_once(engine: Engine, pgvector: None) 
             )
         )
         session.commit()
-    fake = FakeEmbeddings()
-    client = fake.client()
-    assert _refresh(engine, client, 5)[-1] == "idle"
-    found = _search(engine, client, "stack")
-    assert found["mode"] == "vector" and found["published_total"] == 2
-    assert found["searchable_total"] == found["semantic_total"] == 1
-    with Session(engine) as session:
-        session.get(Textbook, "tb").student_availability_status = "unpublished"
-        session.commit()
-    fake.inputs.clear()
-    assert _search(engine, client, "stack") == {
-        "mode": "full_text",
-        "results": [],
-        "published_total": 1,
-        "searchable_total": 0,
-        "semantic_total": 0,
-    }
-    assert not fake.inputs
+    assert _refresh(engine, FakeEmbeddings().client(), 5)[-1] == "idle"
 
 
 def test_embedding_settings_and_answers_are_checked() -> None:

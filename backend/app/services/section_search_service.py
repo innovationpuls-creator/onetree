@@ -27,16 +27,10 @@ _LIVE_CHUNKS = """
     FROM textbooksectionindex i
     JOIN textbooksectioncontent c USING (textbook_id, section_id)
 """
-_BOOKS = f"""
+_BOOKS = """
     SELECT t.textbook_id,
-           EXISTS (SELECT 1 {_LIVE_CHUNKS}
-                   WHERE i.textbook_id = s.textbook_id) AS searchable,
-           CASE WHEN s.embedding_model = :model THEN
-               EXISTS (SELECT 1 {_LIVE_CHUNKS}
-                       WHERE i.textbook_id = s.textbook_id
-                         AND i.embedding IS NOT NULL)
-               ELSE false
-           END AS semantic
+           s.textbook_id IS NOT NULL AS searchable,
+           coalesce(s.embedding_model = :model, false) AS semantic
     FROM textbook t
     LEFT JOIN textbookindexstate s
         ON s.textbook_id = t.textbook_id AND s.index_version = :version

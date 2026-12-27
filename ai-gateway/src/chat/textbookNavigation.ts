@@ -163,7 +163,7 @@ export function navigationTools(deps: {
 		searchSections: {
 			name: "search_sections",
 			label: "搜索教材小节",
-			description: "搜索已发布教材的小节，最多返回 10 个。语义搜索由当前向量索引提供，其余已建索引的教材按字面匹配。query 写教材里会用的专业术语；教材多为英文，默认写英文，找中文教材时写中文。",
+			description: "按意思搜索已发布教材的小节，最多返回 10 个；部分教材可能只按字面词匹配，结果里会说明。query 写教材里会用的专业术语；教材多为英文，默认写英文，找中文教材时写中文。",
 			parameters: SEARCH_SCHEMA,
 			async execute(_id, params: any, signal) {
 				const query = String(params?.query ?? "").trim();
