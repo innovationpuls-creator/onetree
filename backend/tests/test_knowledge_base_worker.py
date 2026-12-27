@@ -604,15 +604,6 @@ def test_standalone_complete_and_fail_preserve_published_textbook(
         )
         session.add(
             KnowledgeBaseIngestionJob(
-                job_id="job-complete",
-                textbook_id="textbook-direct-paths",
-                job_type="agent_organize",
-                status="running",
-                started_at=now,
-            )
-        )
-        session.add(
-            KnowledgeBaseIngestionJob(
                 job_id="job-fail",
                 textbook_id="textbook-direct-paths",
                 job_type="agent_organize",
@@ -642,6 +633,16 @@ def test_standalone_complete_and_fail_preserve_published_textbook(
         assert failed.status == "failed"
         assert failed.error_message == "parse blew up"
 
+        session.add(
+            KnowledgeBaseIngestionJob(
+                job_id="job-complete",
+                textbook_id="textbook-direct-paths",
+                job_type="agent_organize",
+                status="running",
+                started_at=now,
+            )
+        )
+        session.commit()
         blocked_complete = complete_knowledge_base_ingestion_job(
             session, "job-complete"
         )
@@ -1011,7 +1012,7 @@ def test_concurrent_publish_catches_job_created_while_waiting_on_textbook_lock(
         )
         session.commit()
 
-    real_create = kb_service._create_ingestion_job_for_locked_textbook
+    real_create = kb_service._add_ingestion_job
     creator_locked_textbook = threading.Event()
     release_creator = threading.Event()
 
@@ -1021,7 +1022,7 @@ def test_concurrent_publish_catches_job_created_while_waiting_on_textbook_lock(
         return real_create(*args, **kwargs)
 
     monkeypatch.setattr(
-        kb_service, "_create_ingestion_job_for_locked_textbook", paused_create
+        kb_service, "_add_ingestion_job", paused_create
     )
 
     def creator() -> KnowledgeBaseIngestionJob:

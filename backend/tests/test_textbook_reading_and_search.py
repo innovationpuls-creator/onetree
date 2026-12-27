@@ -721,10 +721,11 @@ def test_run_worker_takes_queued_ingestion_jobs_before_indexing(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with Session(engine) as session:
-        for job_id in ("job-1", "job-2"):
+        _add_textbook(session, "tb-draft-2", "draft")
+        for job_id, textbook_id in (("job-1", "tb-draft"), ("job-2", "tb-draft-2")):
             session.add(
                 KnowledgeBaseIngestionJob(
-                    job_id=job_id, textbook_id="tb-draft", job_type="agent_organize"
+                    job_id=job_id, textbook_id=textbook_id, job_type="agent_organize"
                 )
             )
             session.commit()
