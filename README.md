@@ -163,10 +163,10 @@ cd frontend && npm ci && npm run dev
 
 现在 Agent 有[五个只读工具](ai-gateway/src/chat/textbookNavigation.ts)，提示词要求默认先搜索：
 
-- `search_sections`：按语义搜索所有已发布教材的小节。
+- `search_sections`：搜索已发布教材的小节，有当前模型向量的教材按语义匹配，其余已建索引的教材按字面词匹配。
 - `list_textbooks` → `open_textbook` → `open_chapter` → `read_section`：搜索结果不合适时，从教材、章、节到正文逐级展开，只加载需要的部分。
 
-教材发布后，worker 为正文生成向量并写入 pgvector。没有配置嵌入服务，或者服务不可用时，[搜索](backend/app/services/section_search_service.py)退回 PostgreSQL 全文检索，功能不中断。生产配置已包含嵌入服务，默认关闭，开启方法见[部署文档](docs/deployment/docker-production.md#14-教材向量搜索)。效果对比见[教材检索评测](#教材检索评测)。
+教材发布后，worker 为正文生成向量并写入 pgvector。没有配置嵌入服务，或者服务不可用时，[搜索](backend/app/services/section_search_service.py)退回 PostgreSQL 全文检索，功能不中断。向量按教材逐本生成，没生成完时两路结果交替合并，所以还没有向量的教材不会从结果里消失。索引取小节原文，原文为空时才取译文。生产配置已包含嵌入服务，默认关闭，开启方法见[部署文档](docs/deployment/docker-production.md#14-教材向量搜索)。效果对比见[教材检索评测](#教材检索评测)。
 
 ### 模型输出校验
 

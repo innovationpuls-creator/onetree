@@ -27,7 +27,7 @@
 		"offset": 0
 	},
 	"search": {
-		"mode": "vector",
+		"mode": "hybrid",
 		"results": [
 			{
 				"textbook_id": "tb",
@@ -40,7 +40,8 @@
 				"score": 0.62
 			}
 		],
-		"published_total": 1,
-		"searchable_total": 1
+		"published_total": 3,
+		"searchable_total": 2,
+		"semantic_total": 1
 	}
 }

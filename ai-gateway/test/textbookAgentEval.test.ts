@@ -53,6 +53,7 @@ function fakeLibrary(searchMode: "vector" | "full_text" = "vector"): Library {
 				],
 				published_total: 1,
 				searchable_total: 1,
+				semantic_total: searchMode === "vector" ? 1 : 0,
 			}),
 		},
 	};

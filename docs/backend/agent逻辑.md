@@ -83,7 +83,7 @@ START -> entry -> supervisor ─┬─> profile_agent ────────�
 
 工具调用统一经 [agentRunner.ts](../../ai-gateway/src/chat/agentRunner.ts) 运行 Pi `Agent`，工具失败会把可读原因回喂模型自纠，超过上限后以“可重试”错误收口。
 
-课程草案智能体找教材的工具和使用规则在 [textbookNavigation.ts](../../ai-gateway/src/chat/textbookNavigation.ts)：默认先用 `search_sections` 搜索；换一种说法后结果仍不合适、要看命中小节的前后内容、有教材没建好索引或没找到小节、搜索失败或语义搜索不可用时，才用 `open_chapter`、`open_textbook`、`list_textbooks` 浏览，`read_section` 读节选。草案只能引用工具返回过的小节（当前草案里没改动的绑定除外）。彼此无关的几次搜索或展开章节可以在同一轮里一起调用。这个节点每次最多 16 轮模型调用（`runAgent` 默认是 8 轮）。
+课程草案智能体找教材的工具和使用规则在 [textbookNavigation.ts](../../ai-gateway/src/chat/textbookNavigation.ts)：默认先用 `search_sections` 搜索；换一种说法后结果仍不合适、要看命中小节的前后内容、有教材没建好索引或没找到小节、搜索失败、语义搜索不可用或只覆盖部分教材时，才用 `open_chapter`、`open_textbook`、`list_textbooks` 浏览，`read_section` 读节选。草案只能引用工具返回过的小节（当前草案里没改动的绑定除外）。彼此无关的几次搜索或展开章节可以在同一轮里一起调用。这个节点每次最多 16 轮模型调用（`runAgent` 默认是 8 轮）。
 
 ### 课程来源模式 `source_mode`
 
