@@ -1,5 +1,5 @@
 import { ChevronRight, Database, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
 	type AdminAccountApi,
@@ -16,6 +16,10 @@ import { Button } from "../../components/ui/Button";
 import { Tabs } from "../../components/ui/Tabs";
 import { useAuth } from "../../contexts/AuthContext";
 import type { AuthUser } from "../../types/auth";
+import {
+	type DataDeleteTarget,
+	DeleteConfirmModal,
+} from "./components/DeleteConfirmModal";
 import "./admin.css";
 
 type DataTab = "overview" | "cohorts" | "programs" | "learning" | "sessions";
@@ -66,9 +70,14 @@ export function AdminDataPage({
 	const [learningData, setLearningData] = useState<UserLearningData | null>(
 		null,
 	);
+	const [learningLoading, setLearningLoading] = useState(false);
+	const [deleteTarget, setDeleteTarget] = useState<DataDeleteTarget | null>(
+		null,
+	);
 	const [query, setQuery] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const learningRequestIdRef = useRef(0);
 
 	const loadData = useCallback(async () => {
 		if (!token) return;
@@ -102,23 +111,32 @@ export function AdminDataPage({
 
 	useEffect(() => {
 		if (!token || !selectedUid) {
+			learningRequestIdRef.current += 1;
 			setLearningData(null);
+			setLearningLoading(false);
 			return;
 		}
-		let cancelled = false;
+		const requestId = ++learningRequestIdRef.current;
+		setLearningData(null);
+		setError(null);
+		setLearningLoading(true);
 		adminDataApi
 			.userLearningData(token, selectedUid)
 			.then((data) => {
-				if (!cancelled) setLearningData(data);
+				if (requestId !== learningRequestIdRef.current) return;
+				setLearningData(data);
+				setLearningLoading(false);
 			})
 			.catch((dataError) => {
-				if (!cancelled)
-					setError(
-						dataError instanceof Error ? dataError.message : "学习数据加载失败",
-					);
+				if (requestId !== learningRequestIdRef.current) return;
+				setLearningData(null);
+				setError(
+					dataError instanceof Error ? dataError.message : "学习数据加载失败",
+				);
+				setLearningLoading(false);
 			});
 		return () => {
-			cancelled = true;
+			learningRequestIdRef.current += 1;
 		};
 	}, [adminDataApi, selectedUid, token]);
 
@@ -145,19 +163,42 @@ export function AdminDataPage({
 	const selectedAccount =
 		accounts.find((account) => account.uid === selectedUid) ?? null;
 
-	const deleteSelectedLearningData = async () => {
-		if (!token || !selectedUid) return;
+	const hasFreshLearningData =
+		!learningLoading &&
+		Boolean(selectedUid) &&
+		learningData?.user.uid === selectedUid;
+
+	const handleSelectUid = (uid: string) => {
+		learningRequestIdRef.current += 1;
+		setSelectedUid(uid);
+		setLearningData(null);
+		setError(null);
+		setLearningLoading(Boolean(token && uid));
+		setDeleteTarget((current) =>
+			current?.type === "learning-data" ? null : current,
+		);
+	};
+
+	const deleteSelectedLearningData = async (account: AuthUser) => {
+		if (!token || !hasFreshLearningData || account.uid !== selectedUid) {
+			setDeleteTarget(null);
+			return;
+		}
 		setBusy(true);
 		setError(null);
+		learningRequestIdRef.current += 1;
 		try {
-			await adminDataApi.deleteUserLearningData(token, selectedUid);
-			await loadData();
+			await adminDataApi.deleteUserLearningData(token, account.uid);
+			learningRequestIdRef.current += 1;
 			setLearningData(null);
+			setLearningLoading(false);
+			await loadData();
 		} catch (dataError) {
 			setError(
 				dataError instanceof Error ? dataError.message : "学习数据清理失败",
 			);
 		} finally {
+			setDeleteTarget(null);
 			setBusy(false);
 		}
 	};
@@ -174,7 +215,19 @@ export function AdminDataPage({
 				dataError instanceof Error ? dataError.message : "人培方案删除失败",
 			);
 		} finally {
+			setDeleteTarget(null);
 			setBusy(false);
+		}
+	};
+
+	const confirmDelete = async () => {
+		if (!deleteTarget) return;
+		if (deleteTarget.type === "learning-data") {
+			await deleteSelectedLearningData(deleteTarget.account);
+			return;
+		}
+		if (deleteTarget.type === "program") {
+			await deleteProgram(deleteTarget.cohort);
 		}
 	};
 
@@ -227,7 +280,9 @@ export function AdminDataPage({
 				<CohortPanel
 					cohorts={filteredCohorts}
 					busy={busy}
-					onDeleteProgram={deleteProgram}
+					onDeleteProgram={(cohort) =>
+						setDeleteTarget({ type: "program", cohort })
+					}
 				/>
 			) : null}
 			{activeTab === "programs" ? (
@@ -239,12 +294,27 @@ export function AdminDataPage({
 					selectedUid={selectedUid}
 					selectedAccount={selectedAccount}
 					learningData={learningData}
+					learningLoading={learningLoading}
+					hasFreshLearningData={hasFreshLearningData}
 					mode={activeTab}
 					busy={busy}
-					onSelect={setSelectedUid}
-					onDelete={() => void deleteSelectedLearningData()}
+					onSelect={handleSelectUid}
+					onDelete={() => {
+						if (!selectedAccount || !hasFreshLearningData) return;
+						setDeleteTarget({
+							type: "learning-data",
+							account: selectedAccount,
+						});
+					}}
 				/>
 			) : null}
+
+			<DeleteConfirmModal
+				deleteTarget={deleteTarget}
+				onClose={() => setDeleteTarget(null)}
+				onConfirm={confirmDelete}
+				busy={busy}
+			/>
 		</>
 	);
 }
@@ -410,6 +480,8 @@ function LearningDataPanel({
 	selectedUid,
 	selectedAccount,
 	learningData,
+	learningLoading,
+	hasFreshLearningData,
 	mode,
 	busy,
 	onSelect,
@@ -419,6 +491,8 @@ function LearningDataPanel({
 	selectedUid: string;
 	selectedAccount: AuthUser | null;
 	learningData: UserLearningData | null;
+	learningLoading: boolean;
+	hasFreshLearningData: boolean;
 	mode: "learning" | "sessions";
 	busy: boolean;
 	onSelect(uid: string): void;
@@ -451,7 +525,13 @@ function LearningDataPanel({
 					</span>
 				</div>
 			) : null}
-			{mode === "learning" ? (
+			{learningLoading ? (
+				<p className="admin-empty" role="status">
+					正在加载学习数据…
+				</p>
+			) : !hasFreshLearningData ? (
+				<p className="admin-empty">暂无可显示的学习数据</p>
+			) : mode === "learning" ? (
 				<div className="admin-data-metrics">
 					<article>
 						<span>画像</span>
@@ -493,7 +573,7 @@ function LearningDataPanel({
 				variant="danger"
 				icon={<Trash2 aria-hidden="true" />}
 				onClick={onDelete}
-				disabled={busy || !selectedUid}
+				disabled={busy || !hasFreshLearningData || !selectedAccount}
 			>
 				清理该账号学习数据
 			</Button>
