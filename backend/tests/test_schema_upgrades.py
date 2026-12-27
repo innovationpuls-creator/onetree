@@ -314,6 +314,19 @@ def test_schema_upgrades_remove_legacy_knowledge_gap_duplicates(
                 """
             )
         )
+        User.__table__.create(bind=connection, checkfirst=True)
+        connection.execute(
+            text(
+                """
+                INSERT INTO "user"
+                    (uid, username, identifier, password_hash, role, is_active,
+                     school, major, class_name, created_at, updated_at)
+                VALUES
+                    ('user-1', 'user-1', 'user-1', '', 'student', true,
+                     '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00')
+                """
+            )
+        )
         connection.execute(
             text(
                 """
@@ -542,6 +555,21 @@ def test_schema_upgrades_merge_legacy_duplicate_knowledge_gap_topics(
                         'gap-other', '概率论', 1, 99, NULL, '[]'::jsonb,
                         'open', NULL, NULL
                     )
+                """
+            )
+        )
+        User.__table__.create(bind=connection, checkfirst=True)
+        connection.execute(
+            text(
+                """
+                INSERT INTO "user"
+                    (uid, username, identifier, password_hash, role, is_active,
+                     school, major, class_name, created_at, updated_at)
+                VALUES
+                    ('user-1', 'user-1', 'user-1', '', 'student', true,
+                     '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00'),
+                    ('user-2', 'user-2', 'user-2', '', 'student', true,
+                     '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00')
                 """
             )
         )
