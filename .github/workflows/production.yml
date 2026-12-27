@@ -6,6 +6,10 @@ name: Production readiness
     branches:
       - main
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   backend:
     runs-on: ubuntu-24.04
@@ -33,11 +37,15 @@ jobs:
       LLM_MODEL: test-llm-model
     steps:
       - uses: actions/checkout@v4
-      - name: Install uv
-        run: python3 -m pip install uv==0.8.22
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.22"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
       - name: Sync backend dependencies
         working-directory: backend
-        run: uv sync --extra test
+        run: uv sync --frozen --extra test
       - name: Lint backend
         working-directory: backend
         run: uv run ruff check app tests
@@ -49,7 +57,11 @@ jobs:
         run: uv run --no-env-file alembic upgrade head
       - name: Test backend
         working-directory: backend
-        run: uv run pytest -q -rs
+        run: |
+          uv run pytest -n auto -q -rs --ignore=tests/deployment/test_migration_manifest.py
+          # test_migration_manifest.py tests pthread_sigmask + os.kill(getpid()),
+          # which conflicts with execnet's receiver thread under pytest-xdist.
+          uv run pytest -q -rs tests/deployment/test_migration_manifest.py
 
   migration:
     runs-on: ubuntu-24.04
@@ -73,11 +85,15 @@ jobs:
       CURRENT_DATABASE_URL: postgresql://mutiagent:mutiagent@localhost:5432/alembic-current
     steps:
       - uses: actions/checkout@v4
-      - name: Install uv
-        run: python3 -m pip install uv==0.8.22
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.22"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
       - name: Sync backend dependencies
         working-directory: backend
-        run: uv sync --extra test
+        run: uv sync --frozen --extra test
       - name: Upgrade empty database and assert head
         working-directory: backend
         shell: bash
@@ -177,8 +193,12 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install uv
-        run: python3 -m pip install uv==0.8.22
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.22"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
@@ -253,11 +273,16 @@ jobs:
       BACKUP_TEST_MAINTENANCE_URL: postgresql://onetree_maintenance:compose-test-maintenance-password@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.22"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
       - name: Install test tools
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install uv==0.8.22
           sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
           curl --fail --silent --show-error --location \
             https://www.postgresql.org/media/keys/ACCC4CF8.asc \
@@ -273,7 +298,7 @@ jobs:
           echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
       - name: Sync backend dependencies
         working-directory: backend
-        run: uv sync --extra test
+        run: uv sync --frozen --extra test
       - name: Shellcheck deployment scripts
         shell: bash
         run: |
@@ -299,12 +324,25 @@ jobs:
           -f deploy/compose.production.yml
           -f deploy/compose.ci.yml
           config --quiet
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
       - name: Build production-equivalent containers
-        run: >-
-          docker compose
-          -f deploy/compose.production.yml
-          -f deploy/compose.ci.yml
-          build
+        uses: docker/bake-action@v5
+        with:
+          files: |
+            deploy/compose.production.yml
+            deploy/compose.ci.yml
+          targets: |
+            backend
+            ai-gateway
+            nginx
+          set: |
+            backend.cache-from=type=gha,scope=backend
+            backend.cache-to=type=gha,mode=max,scope=backend
+            ai-gateway.cache-from=type=gha,scope=ai-gateway
+            ai-gateway.cache-to=type=gha,mode=max,scope=ai-gateway
+            nginx.cache-from=type=gha,scope=nginx
+            nginx.cache-to=type=gha,mode=max,scope=nginx
 
   smoke:
     needs: containers
@@ -347,12 +385,23 @@ jobs:
             FROM pg_database WHERE datname = current_database()' > "$RUNNER_TEMP/collation"
           docker inspect --format 'image before: {{.Config.Image}}' "$("${compose[@]}" ps -q postgres)"
           echo "PostgreSQL before: $(sql 'SHOW server_version')"
-      - name: Build backend migration image
-        run: >-
-          docker compose
-          -f deploy/compose.production.yml
-          -f deploy/compose.ci.yml
-          build backend
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build production-equivalent images
+        uses: docker/bake-action@v5
+        with:
+          files: |
+            deploy/compose.production.yml
+            deploy/compose.ci.yml
+          targets: |
+            backend
+            ai-gateway
+            nginx
+          load: true
+          set: |
+            backend.cache-from=type=gha,scope=backend
+            ai-gateway.cache-from=type=gha,scope=ai-gateway
+            nginx.cache-from=type=gha,scope=nginx
       - name: Run migrations
         run: >-
           docker compose
@@ -389,7 +438,7 @@ jobs:
           docker compose
           -f deploy/compose.production.yml
           -f deploy/compose.ci.yml
-          up -d --build --wait backend worker nginx
+          up -d --wait backend worker nginx
       - name: Run HTTP fixture smoke
         run: >-
           docker compose
@@ -497,12 +546,19 @@ jobs:
           mv "$RUNNER_TEMP/tampered.gguf" "$model"
           deploy/bin/fetch-embedding-model "file://$RUNNER_TEMP/model.gguf"
           cmp "$model" "$RUNNER_TEMP/model.gguf"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
       - name: Build the backend image, which holds the embedding client
-        run: >-
-          docker compose
-          -f deploy/compose.production.yml
-          -f deploy/compose.ci.yml
-          build backend
+        uses: docker/bake-action@v5
+        with:
+          files: |
+            deploy/compose.production.yml
+            deploy/compose.ci.yml
+          targets: |
+            backend
+          load: true
+          set: |
+            backend.cache-from=type=gha,scope=backend
       - name: Drop the page cache, so that the service is charged for the model
         run: sync && echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
       - name: Start the embedding service
