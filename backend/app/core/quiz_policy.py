@@ -1,4 +1,4 @@
-"""章节测验通过线：后端唯一来源。
+"""章节测验的通过线和书面作答长度上限。
 
 章节通过（ChapterProgress.state = passed）、解锁下一章、最后一章通过后推进到
 下一门课，都用同一个判定 ``score > PASSING_SCORE``。ai-gateway 判分时由后端在
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 PASSING_SCORE = 70
+WRITTEN_ANSWER_MAX_UTF16_UNITS = 8000
 
 
 def is_passing_score(score: int) -> bool:

@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.core.quiz_policy import PASSING_SCORE
+from app.core.quiz_policy import PASSING_SCORE, WRITTEN_ANSWER_MAX_UTF16_UNITS
 from app.core.security import MAX_PASSWORD_BYTES, PASSWORD_BYTE_LIMIT_MESSAGE
 
 AuthType = Literal["password", "oauth"]
@@ -843,6 +843,10 @@ class ForestQuizSessionReadResponse(BaseModel):
     progress: ForestChapterProgressRead
     # 通过判定为 score > passing_score。
     passing_score: int = PASSING_SCORE
+    written_answer_max_utf16_units: int = Field(
+        default=WRITTEN_ANSWER_MAX_UTF16_UNITS,
+        description="代码题和简答题的每题长度上限，以 UTF-16 单元计，含空格和换行。",
+    )
     # 本章已通过时的下一步，与提交结果的算法一致。
     next_unlocked_chapter_id: str | None = None
     next_course_id: str | None = None
@@ -856,7 +860,12 @@ class ForestQuizGenerateRequest(BaseModel):
 
 
 class ForestQuizAttemptCreateRequest(BaseModel):
-    answers: dict
+    answers: dict = Field(
+        description=(
+            "按题目 ID 提交答案。代码题和简答题受测验会话的 "
+            "written_answer_max_utf16_units 限制。"
+        ),
+    )
     client_submission_id: UUID | None = None
     quiz_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 

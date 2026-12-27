@@ -1531,7 +1531,10 @@ export interface components {
 		};
 		/** ForestQuizAttemptCreateRequest */
 		ForestQuizAttemptCreateRequest: {
-			/** Answers */
+			/**
+			 * Answers
+			 * @description 按题目 ID 提交答案。代码题和简答题受测验会话的 written_answer_max_utf16_units 限制。
+			 */
 			answers: {
 				[key: string]: unknown;
 			};
@@ -1627,6 +1630,12 @@ export interface components {
 			 * @default 70
 			 */
 			passing_score: number;
+			/**
+			 * Written Answer Max Utf16 Units
+			 * @description 代码题和简答题的每题长度上限，以 UTF-16 单元计，含空格和换行。
+			 * @default 8000
+			 */
+			written_answer_max_utf16_units: number;
 			/** Next Unlocked Chapter Id */
 			next_unlocked_chapter_id?: string | null;
 			/** Next Course Id */

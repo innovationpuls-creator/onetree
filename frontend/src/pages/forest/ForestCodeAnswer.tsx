@@ -1,9 +1,11 @@
 import { useId } from "react";
 import type { ForestQuizQuestion } from "../../types/forest";
+import { writtenAnswerLengthHint } from "./forestAnswers";
 
 interface ForestCodeAnswerProps {
 	question: ForestQuizQuestion;
 	selectedAnswer: unknown;
+	limit: number;
 	onUpdateAnswer(questionId: string, value: unknown): void;
 }
 
@@ -17,10 +19,13 @@ const MIN_ROWS = 8;
 export function ForestCodeAnswer({
 	question,
 	selectedAnswer,
+	limit,
 	onUpdateAnswer,
 }: ForestCodeAnswerProps) {
 	const id = useId();
 	const value = typeof selectedAnswer === "string" ? selectedAnswer : "";
+	const exceedsLimit = value.length > limit;
+	const lengthId = `${id}-length`;
 	const lines = Math.max(value.split("\n").length, 1);
 	// 多留一行：出现横向滚动条时最后一行也不会被挤出可视区（行号槽不跟随纵向滚动）。
 	const rows = Math.max(lines + 1, MIN_ROWS);
@@ -40,6 +45,8 @@ export function ForestCodeAnswer({
 					id={id}
 					className="forest-answer-box forest-code-input"
 					value={value}
+					aria-describedby={lengthId}
+					aria-invalid={exceedsLimit || undefined}
 					rows={rows}
 					wrap="off"
 					spellCheck={false}
@@ -51,6 +58,13 @@ export function ForestCodeAnswer({
 					placeholder={question.starter_code}
 				/>
 			</div>
+			<p
+				id={lengthId}
+				className={exceedsLimit ? "forest-inline-error" : "stage-note"}
+			>
+				{writtenAnswerLengthHint(value, limit)}
+				{exceedsLimit && "。答案超长，请缩短后提交。"}
+			</p>
 		</div>
 	);
 }

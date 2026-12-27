@@ -28,6 +28,22 @@ export function getAnswerValue(
 	);
 }
 
+export function exceedsWrittenAnswerLimit(
+	question: ForestQuizQuestion,
+	answer: unknown,
+	limit: number,
+): boolean {
+	return (
+		(question.type === "code" || question.type === "short_answer") &&
+		typeof answer === "string" &&
+		answer.length > limit
+	);
+}
+
+export function writtenAnswerLengthHint(value: string, limit: number): string {
+	return `${value.length} / ${limit} 字符`;
+}
+
 export function toAnswerRecord(
 	answers: ForestAnswerDraft[],
 ): Record<string, unknown> {

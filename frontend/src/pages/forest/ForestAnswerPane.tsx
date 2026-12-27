@@ -16,13 +16,19 @@ import type {
 import { ForestChoiceList } from "./ForestChoiceList";
 import { ForestCodeAnswer } from "./ForestCodeAnswer";
 import { ForestImageAnswer } from "./ForestImageAnswer";
-import { QUESTION_TYPE_LABELS, stripRubric } from "./forestAnswers";
+import {
+	QUESTION_TYPE_LABELS,
+	stripRubric,
+	writtenAnswerLengthHint,
+} from "./forestAnswers";
 
 export interface ForestQuestionPanelProps {
 	quiz: ForestQuiz;
 	attempt: ForestAttempt | null;
 	selectedQuestion: ForestQuizQuestion | null;
 	selectedAnswer: unknown;
+	writtenAnswerLimit: number;
+	oversizedQuestionIndex: number;
 	promptRef?: RefObject<HTMLDivElement>;
 	/** 已作答的题目 id：题号短条据此显示“已答”。 */
 	answeredIds: ReadonlySet<string>;
@@ -50,6 +56,7 @@ export interface ForestQuestionPanelProps {
 export interface ForestQuestionCardProps {
 	question: ForestQuizQuestion;
 	selectedAnswer: unknown;
+	writtenAnswerLimit: number;
 	promptRef?: RefObject<HTMLDivElement>;
 	reduceMotion: boolean;
 	onUpdateAnswer(questionId: string, value: unknown): void;
@@ -59,6 +66,7 @@ export interface ForestQuestionCardProps {
 function ForestAnswerInput({
 	question,
 	selectedAnswer,
+	writtenAnswerLimit,
 	onUpdateAnswer,
 	onImageReading,
 }: Omit<ForestQuestionCardProps, "reduceMotion">) {
@@ -70,13 +78,21 @@ function ForestAnswerInput({
 			<ForestImageAnswer {...answerProps} onImageReading={onImageReading} />
 		);
 	}
-	if (question.type === "code") return <ForestCodeAnswer {...answerProps} />;
+	if (question.type === "code")
+		return <ForestCodeAnswer {...answerProps} limit={writtenAnswerLimit} />;
 	if (question.type === "short_answer") {
+		const value = typeof selectedAnswer === "string" ? selectedAnswer : "";
 		return (
 			<TextAreaField
 				label="简答答案"
 				rows={6}
-				value={typeof selectedAnswer === "string" ? selectedAnswer : ""}
+				value={value}
+				helperText={writtenAnswerLengthHint(value, writtenAnswerLimit)}
+				errorMessage={
+					value.length > writtenAnswerLimit
+						? "答案超长，请缩短后提交。"
+						: undefined
+				}
 				onChange={(event) =>
 					onUpdateAnswer(question.question_id, event.target.value)
 				}
@@ -90,6 +106,7 @@ function ForestAnswerInput({
 export function ForestQuestionCard({
 	question,
 	selectedAnswer,
+	writtenAnswerLimit,
 	reduceMotion,
 	promptRef,
 	onUpdateAnswer,
@@ -130,6 +147,7 @@ export function ForestQuestionCard({
 				<ForestAnswerInput
 					question={question}
 					selectedAnswer={selectedAnswer}
+					writtenAnswerLimit={writtenAnswerLimit}
 					onUpdateAnswer={onUpdateAnswer}
 					onImageReading={onImageReading}
 				/>
@@ -186,6 +204,7 @@ function ForestQuestionSteps({
 type SubmitProps = Pick<
 	ForestQuestionPanelProps,
 	| "unansweredCount"
+	| "oversizedQuestionIndex"
 	| "canSubmit"
 	| "isSubmitting"
 	| "submitProgress"
@@ -195,6 +214,7 @@ type SubmitProps = Pick<
 
 function ForestSubmit({
 	unansweredCount = 0,
+	oversizedQuestionIndex,
 	canSubmit,
 	isSubmitting,
 	submitProgress = null,
@@ -213,9 +233,11 @@ function ForestSubmit({
 				onSubmit={onSubmit}
 				disabled={!canSubmit}
 				disabledText={
-					unansweredCount > 0
-						? `还有 ${unansweredCount} 题未答`
-						: "暂时不能提交"
+					oversizedQuestionIndex >= 0
+						? `请缩短第 ${oversizedQuestionIndex + 1} 题答案`
+						: unansweredCount > 0
+							? `还有 ${unansweredCount} 题未答`
+							: "暂时不能提交"
 				}
 				busy={isSubmitting || Boolean(submitProgress)}
 				busyText={submitProgress ?? "正在提交…"}
@@ -314,6 +336,7 @@ export function ForestQuestionPanel(props: ForestQuestionPanelProps) {
 							question={selectedQuestion}
 							promptRef={props.promptRef}
 							selectedAnswer={props.selectedAnswer}
+							writtenAnswerLimit={props.writtenAnswerLimit}
 							reduceMotion={reduceMotion}
 							onUpdateAnswer={props.onUpdateAnswer}
 							onImageReading={props.onImageReading}

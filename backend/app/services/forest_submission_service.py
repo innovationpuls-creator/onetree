@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
-from app.core.quiz_policy import PASSING_SCORE
+from app.core.quiz_policy import PASSING_SCORE, WRITTEN_ANSWER_MAX_UTF16_UNITS
 from app.models import ChapterProgress, ChapterQuiz, ChapterQuizAttempt
 from app.schemas import CanopyOverviewResponse, ForestQuizAttemptCreateRequest
 from app.services.course_knowledge_service import get_user_course_knowledge_outline
@@ -114,7 +114,26 @@ def prepare_submission(
             status_code=409, detail="题目已更新，请重新进入测验；原草稿仍保留在本机"
         )
     validate_quiz_context(session, uid, quiz)
+    _validate_written_answer_lengths(quiz.questions, payload.answers)
     return quiz.questions, version
+
+
+def _validate_written_answer_lengths(questions: list, answers: dict) -> None:
+    limit = WRITTEN_ANSWER_MAX_UTF16_UNITS
+    for index, question in enumerate(questions, start=1):
+        if question.get("type") not in ("code", "short_answer"):
+            continue
+        answer = answers.get(question.get("question_id"))
+        if isinstance(answer, str):
+            units = len(answer.encode("utf-16-le", errors="surrogatepass")) // 2
+            if units > limit:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"第 {index} 题答案长度为 {units} 字符，"
+                        f"超过上限 {limit}。请缩短后重新提交。"
+                    ),
+                )
 
 
 def persist_submission(
