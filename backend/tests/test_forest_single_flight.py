@@ -13,6 +13,7 @@ from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -20,17 +21,13 @@ from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app.api import forest
-from app.models import (
-    ChapterQuizAttempt,
-    User,
-    UserCourseKnowledgeOutline,
-    UserYearLearningPath,
-)
+from app.models import ChapterQuizAttempt
 from app.services.ai_gateway_client import AiGatewayError
 from app.services.forest_service import generate_or_read_quiz
-from tests.test_forest_api import _auth_headers, _outline, _path
+from tests.test_forest_api import _auth_headers, _seed_forest_data
 from tests.test_forest_stream_contract import _frames
 from tests.test_forest_submission_recovery import GRADE, QUESTIONS, setup_quiz
+from tests.test_forest_submission_recovery import submit as submit_without_http
 
 CONFLICT = {"detail": "本次提交标识已绑定其他答案，请重新确认测验"}
 MODE_PAIRS = [
@@ -220,6 +217,44 @@ def test_same_id_with_other_answers_conflicts_instead_of_sharing_the_score(
         assert attempt_of(first_mode, accepted)["answers"] == {"q1": "A"}
         assert grader.calls == [uid]
         assert [a.answers for a in stored(engine)] == [{"q1": "A"}]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(("first_mode", "second_mode"), MODE_PAIRS)
+def test_one_id_sent_to_two_quizzes_grades_once_and_conflicts(
+    tmp_path: Path, first_mode: str, second_mode: str
+) -> None:
+    engine, client, uid, quiz, payload = setup_quiz(tmp_path)
+    # 先通过第一章，让两份测验都能提交。
+    submit_without_http(
+        engine,
+        uid,
+        quiz,
+        payload.model_copy(update={"client_submission_id": uuid4()}),
+    )
+    with Session(engine) as session:
+        other_quiz = generate_or_read_quiz(
+            session, uid, "year_3_course_2", "2", QUESTIONS, regenerate=False
+        )
+    assert other_quiz.quiz_id != quiz.quiz_id
+    assert other_quiz.quiz_version == quiz.quiz_version  # 只有测验编号不同
+
+    async def scenario() -> None:
+        with stubbed() as (grader, arrivals):
+            async with http_client(client.app) as http:
+                first = submit(http, first_mode, uid, quiz.quiz_id, payload)
+                await grader.called.acquire()
+                second = submit(http, second_mode, uid, other_quiz.quiz_id, payload)
+                await arrivals.wait(2)
+                grader.release.set()
+                accepted, rejected = await asyncio.gather(first, second)
+
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json() == CONFLICT
+        assert attempt_of(first_mode, accepted)["quiz_id"] == quiz.quiz_id
+        assert grader.calls == [uid]
+        assert [a.quiz_id for a in stored(engine)] == [quiz.quiz_id, quiz.quiz_id]
 
     run(scenario)
 
@@ -487,30 +522,8 @@ def test_disconnect_while_saving_does_not_affect_other_waiters(tmp_path: Path) -
 
 
 def add_student(engine, uid: str):
+    _seed_forest_data(engine.url.render_as_string(hide_password=False), uid)
     with Session(engine) as session:
-        session.add(
-            User(
-                uid=uid, username=uid, identifier=f"{uid}@x.test", password_hash="hash"
-            )
-        )
-        session.add(
-            UserYearLearningPath(
-                user_uid=uid,
-                grade_year="year_3",
-                learning_topic="AI",
-                path_data=_path(),
-            )
-        )
-        session.add(
-            UserCourseKnowledgeOutline(
-                user_uid=uid,
-                course_id="year_3_course_2",
-                grade_year="year_3",
-                course_name="AI Agent 开发",
-                outline_data=_outline(),
-            )
-        )
-        session.commit()
         return generate_or_read_quiz(
             session, uid, "year_3_course_2", "1", QUESTIONS, regenerate=False
         )

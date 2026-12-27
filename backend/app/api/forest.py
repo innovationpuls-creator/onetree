@@ -99,19 +99,21 @@ def _sse(event: str, payload: dict) -> str:
 
 @dataclass
 class _InFlight:
-    """One submission being graded; every request for it awaits the same task."""
+    """One submission being graded; identical requests for it await the same task."""
 
+    quiz_id: str
     payload: ForestQuizAttemptCreateRequest
     grading_started: asyncio.Future[bool]  # False：没调用模型任务就结束了
     saving_started: asyncio.Future[bool]  # False：没拿到分数任务就结束了
     task: asyncio.Task[dict]
 
 
-# 同时到达的同一提交（用户 + 测验 + 提交标识）只调用一次模型（singleflight）。只在单个
-# 后端进程内有效：生产是一个 uvicorn 进程，章节生成租约也依赖这一点；多进程部署要把
-# “批改中”记进数据库。进程重启后记录消失，重试即接手。挂住的模型调用由
-# acall_gateway_ai 的 240 秒套接字超时结束。
-_IN_FLIGHT: dict[tuple[str, str, UUID], _InFlight] = {}
+# 同时到达的同一提交只调用一次模型（singleflight）。键是用户 + 提交标识，与保存记录
+# 的身份一致（见 submission_attempt_id）。只在单个后端进程内有效：生产是一个 uvicorn
+# 进程，章节生成租约也依赖这一点；多进程部署要把“批改中”记进数据库。进程重启后记录
+# 消失，重试即接手。挂住的模型调用靠 acall_gateway_ai 的 240 秒超时结束：它限制单次
+# 套接字操作，不是总时长，也不含排队等线程的时间。
+_IN_FLIGHT: dict[tuple[str, UUID], _InFlight] = {}
 
 
 async def _join_grading(
@@ -126,14 +128,11 @@ async def _join_grading(
     grade from being saved. Await its parts only through ``asyncio.shield``.
     """
     # 不带提交标识的请求各批各的，但同样要登记，任务才有强引用。
-    key = (uid, quiz_id, payload.client_submission_id or uuid4())
+    key = (uid, payload.client_submission_id or uuid4())
     while (running := _IN_FLIGHT.get(key)) and not running.task.done():
-        if (running.payload.quiz_version, running.payload.answers) == (
-            payload.quiz_version,
-            payload.answers,
-        ):
+        if (running.quiz_id, running.payload) == (quiz_id, payload):
             return running
-        # 同一标识换了答案，不能共用分数：等它结束，再由 existing_submission 判冲突。
+        # 换了测验或答案就不能共用分数：等它结束，再由 existing_submission 判冲突。
         await asyncio.wait({running.task})
 
     # 从查表到登记之间没有 await，两个请求不会各开一个任务。
@@ -167,13 +166,14 @@ async def _join_grading(
         for stage in (grading_started, saving_started):
             if not stage.done():
                 stage.set_result(False)
-        # 取一次异常：等待者可能都已断开。意料之外的错误在这里记一次日志。
+        # 取一次异常：等待者可能都已断开，所以意料之外的错误要在这里记日志。
+        # 普通接口里仍在等待的请求，uvicorn 还会各记一条异常栈。
         error = None if task.cancelled() else task.exception()
         if error and not isinstance(error, (HTTPException, AiGatewayError)):
             logger.error("forest grading failed", exc_info=error)
 
     flight = _IN_FLIGHT[key] = _InFlight(
-        payload, grading_started, saving_started, loop.create_task(run())
+        quiz_id, payload, grading_started, saving_started, loop.create_task(run())
     )
     flight.task.add_done_callback(finished)
     return flight
@@ -315,7 +315,7 @@ def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  #
                 )
             except Exception:
                 # 内部异常的原文（常是英文、带实现细节）不给学生看（验收 RT-9）。
-                # 日志由批改任务记录一次，不按等待的请求数重复。
+                # 异常栈已由批改任务记录，这里不重复记。
                 yield _sse("error", {"message": GRADING_FAILED, "status_code": 500})
 
         return StreamingResponse(

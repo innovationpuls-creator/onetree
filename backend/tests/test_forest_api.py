@@ -116,13 +116,13 @@ def _outline() -> dict:
     }
 
 
-def _seed_forest_data(database_url: str) -> str:
+def _seed_forest_data(database_url: str, uid: str = "forest-user") -> str:
     engine = create_engine(database_url)
     with Session(engine) as session:
         user = User(
-            uid="forest-user",
+            uid=uid,
             username="Forest 用户",
-            identifier="forest@example.com",
+            identifier=f"{uid}@example.com",
             password_hash="hash",
         )
         session.add(user)
@@ -144,7 +144,7 @@ def _seed_forest_data(database_url: str) -> str:
             )
         )
         session.commit()
-    return "forest-user"
+    return uid
 
 
 def _auth_headers(user_uid: str) -> dict[str, str]:
