@@ -190,14 +190,16 @@ def batch_accounts(
 def import_accounts(
     session: Session, csv_text: str, current_user: User
 ) -> AdminAccountImportResponse:
-    reader = csv.DictReader(io.StringIO(csv_text))
+    # strict：否则未闭合的引号会把后续整行（含明文密码）吞进一个单元格。
+    reader = csv.DictReader(io.StringIO(csv_text), strict=True)
     try:
         fieldnames = reader.fieldnames
-        rows = list(reader)
+        rows = [(reader.line_num, row) for row in reader]
     except csv.Error:
         return _rejected_import(
             reader.reader.line_num,
-            "CSV 解析失败（单个字段过长或引号未闭合），未导入任何行",
+            "CSV 解析失败（单个字段过长、引号未闭合或格式错误、换行符不受支持），"
+            "未导入任何行",
         )
     if fieldnames != CSV_FIELDS:
         return _rejected_import(
@@ -212,7 +214,7 @@ def import_accounts(
     # Duplicate identifiers within the same CSV are rejected after the first
     # succeeded row so a repeated row never silently turns into an update.
     seen_identifiers: set[str] = set()
-    for row_number, row in enumerate(rows, start=2):
+    for row_number, row in rows:
         identifier = (row.get("identifier") or "").strip()
         try:
             outcome = _import_account_row(
@@ -268,32 +270,25 @@ def _import_account_row(
     current_user: User,
     seen_identifiers: set[str],
 ) -> str:
-    username = _required(row, "username")
-    password = (row.get("password") or "").strip()
-    role = _parse_role(row.get("role"))
-    is_active = _parse_bool(row.get("is_active"))
-    school = _required(row, "school")
-    major = _required(row, "major")
-    class_name = _required(row, "class_name")
+    values = {
+        "username": _required(row, "username"),
+        "identifier": identifier,
+        "password": (row.get("password") or "").strip() or None,
+        "role": _parse_role(row.get("role")),
+        "is_active": _parse_bool(row.get("is_active")),
+        "school": _required(row, "school"),
+        "major": _required(row, "major"),
+        "class_name": _required(row, "class_name"),
+    }
     if not identifier:
         raise ValueError("identifier 不能为空")
-    if identifier == class_name:
+    if identifier == values["class_name"]:
         raise ValueError("班级不能填写登录标识")
     if identifier in seen_identifiers:
         raise ValueError("CSV 中 identifier 重复")
 
     existing = find_user(session, identifier)
-    payload = _validated_import_account(
-        username=username,
-        identifier=identifier,
-        password=password,
-        role=role,
-        is_active=is_active,
-        school=school,
-        major=major,
-        class_name=class_name,
-        is_update=existing is not None,
-    )
+    payload = _validated_import_account(values, is_update=existing is not None)
 
     if existing:
         try:
@@ -345,34 +340,15 @@ def _import_account_row(
 
 
 def _validated_import_account(
-    *,
-    username: str,
-    identifier: str,
-    password: str,
-    role: str,
-    is_active: bool,
-    school: str,
-    major: str,
-    class_name: str,
-    is_update: bool,
+    values: dict[str, object], *, is_update: bool
 ) -> AdminAccountCreateRequest | AdminAccountUpdateRequest:
-    request_values = {
-        "username": username,
-        "identifier": identifier,
-        "password": password or None,
-        "role": role,
-        "is_active": is_active,
-        "school": school,
-        "major": major,
-        "class_name": class_name,
-    }
-    if not is_update and not password:
+    if not is_update and not values["password"]:
         raise ValueError("新账号 password 不能为空")
     try:
         request_model = (
             AdminAccountUpdateRequest if is_update else AdminAccountCreateRequest
         )
-        return request_model.model_validate(request_values)
+        return request_model.model_validate(values)
     except ValidationError as exc:
         raise ValueError(
             "；".join(_validation_reason(error) for error in exc.errors())

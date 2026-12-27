@@ -1236,3 +1236,117 @@ def test_admin_import_rejects_unparseable_file_without_server_error(
     assert "CSV 解析失败" in body["failures"][0]["reason"]
     accounts_after = client.get("/api/admin/accounts", headers=headers).json()
     assert accounts_after == accounts_before
+
+
+def test_admin_import_rejects_unclosed_quote_without_echoing_rows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    accounts_before = client.get("/api/admin/accounts", headers=headers).json()
+    csv_text = CSV_HEADER + (
+        'a,q1@example.com,123456,student,true,s,m,"c1\n'
+        "b,q2@example.com,secretpw,student,true,s,m,c\n"
+    )
+
+    response = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["created"], body["updated"], body["failed"]) == (0, 0, 1)
+    assert "CSV 解析失败" in body["failures"][0]["reason"]
+    assert body["failures"][0]["identifier"] is None
+    assert "secretpw" not in response.text
+    assert "example.com" not in response.text
+    accounts_after = client.get("/api/admin/accounts", headers=headers).json()
+    assert accounts_after == accounts_before
+
+
+def test_admin_import_accepts_quoted_newlines_and_escaped_quotes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    csv_text = CSV_HEADER + (
+        '"张""三""",quoted@example.com,valid-password-123,student,true,'
+        '"南山\n大学",专业,一班\n'
+    )
+
+    body = client.post(
+        "/api/admin/accounts/import",
+        headers=headers,
+        json={"csv_text": csv_text.replace("\n", "\r\n")},
+    ).json()
+
+    assert (body["created"], body["updated"], body["failed"]) == (1, 0, 0)
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        account = session.exec(
+            select(User).where(User.identifier == "quoted@example.com")
+        ).one()
+    assert account.username == '张"三"'
+    assert account.school == "南山\r\n大学"
+
+
+def test_admin_import_reports_physical_line_numbers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    csv_text = CSV_HEADER + (
+        "\n"
+        "用户,bad-line-3,123456,student,true,学校,专业,一班\n"
+        "\n"
+        "\n"
+        '用户,bad-line-7,123456,student,true,"学\n校",专业,一班\n'
+        "用户,bad-line-8,123456,student,true,学校,专业,一班\n"
+    )
+
+    body = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    ).json()
+
+    assert [(f["row"], f["identifier"]) for f in body["failures"]] == [
+        (3, "bad-line-3"),
+        (7, "bad-line-7"),
+        (8, "bad-line-8"),
+    ]
+
+
+def test_admin_import_savepoint_keeps_later_rows_after_failed_create(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        session.exec(
+            text(
+                'ALTER TABLE "user" '
+                "ADD CONSTRAINT chk_test_no_db_fail CHECK (username <> 'db-fail')"
+            )
+        )
+        session.commit()
+    csv_text = CSV_HEADER + (
+        "先成功,create-before@example.com,valid-password-123,student,true,学校,专业,一班\n"
+        "db-fail,create-fail@example.com,valid-password-123,student,true,学校,专业,一班\n"
+        "后成功,create-after@example.com,valid-password-123,student,true,学校,专业,一班\n"
+    )
+
+    body = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    ).json()
+
+    assert (body["created"], body["updated"], body["failed"]) == (2, 0, 1)
+    assert body["failures"][0]["row"] == 3
+    assert "数据库写入失败" in body["failures"][0]["reason"]
+    with Session(engine) as session:
+        identifiers = set(session.exec(select(User.identifier)).all())
+    assert {"create-before@example.com", "create-after@example.com"} <= identifiers
+    assert "create-fail@example.com" not in identifiers
