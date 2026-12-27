@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Callable, Generator
-from uuid import UUID
+from dataclasses import dataclass
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -11,7 +13,7 @@ from sqlmodel import Session
 
 from app.core.quiz_policy import PASSING_SCORE
 from app.core.security import create_get_current_user
-from app.database import run_db, session_factory_from_session
+from app.database import SessionFactory, run_db, session_factory_from_session
 from app.models import User
 from app.orchestration.agents.quiz import (
     normalize_grading_result,
@@ -95,6 +97,88 @@ def _sse(event: str, payload: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+@dataclass
+class _InFlight:
+    """One submission being graded; identical requests for it await the same task."""
+
+    quiz_id: str
+    payload: ForestQuizAttemptCreateRequest
+    grading_started: asyncio.Future[bool]  # False：没调用模型任务就结束了
+    saving_started: asyncio.Future[bool]  # False：没拿到分数任务就结束了
+    task: asyncio.Task[dict]
+
+
+# 同时到达的同一提交只调用一次模型（singleflight）。键是用户 + 提交标识，与保存记录
+# 的身份一致（见 submission_attempt_id）。只在单个后端进程内有效：生产是一个 uvicorn
+# 进程，章节生成租约也依赖这一点；多进程部署要把“批改中”记进数据库。进程重启后记录
+# 消失，重试即接手。挂住的模型调用靠 acall_gateway_ai 的 240 秒超时结束：它限制单次
+# 套接字操作，不是总时长，也不含排队等线程的时间。
+_IN_FLIGHT: dict[tuple[str, UUID], _InFlight] = {}
+
+
+async def _join_grading(
+    factory: SessionFactory,
+    uid: str,
+    quiz_id: str,
+    payload: ForestQuizAttemptCreateRequest,
+) -> _InFlight:
+    """Return the running grading of this submission, or start one.
+
+    The task belongs to no request, so a disconnected client cannot stop a paid
+    grade from being saved. Await its parts only through ``asyncio.shield``.
+    """
+    # 不带提交标识的请求各批各的，但同样要登记，任务才有强引用。
+    key = (uid, payload.client_submission_id or uuid4())
+    while (running := _IN_FLIGHT.get(key)) and not running.task.done():
+        if (running.quiz_id, running.payload) == (quiz_id, payload):
+            return running
+        # 换了测验或答案就不能共用分数：等它结束，再由 existing_submission 判冲突。
+        await asyncio.wait({running.task})
+
+    # 从查表到登记之间没有 await，两个请求不会各开一个任务。
+    loop = asyncio.get_running_loop()
+    grading_started, saving_started = loop.create_future(), loop.create_future()
+
+    async def run() -> dict:
+        existing = await run_db(factory, existing_submission, uid, quiz_id, payload)
+        if existing:
+            return existing
+        questions, version = await run_db(
+            factory, prepare_submission, uid, quiz_id, payload
+        )
+        grading_started.set_result(True)
+        grading = await grade_quiz_answers(uid, questions, payload.answers)
+        saving_started.set_result(True)
+        return await run_db(
+            factory,
+            persist_submission,
+            uid,
+            quiz_id,
+            payload,
+            questions,
+            version,
+            grading,
+        )
+
+    def finished(task: asyncio.Task[dict]) -> None:
+        if _IN_FLIGHT.get(key) is flight:
+            del _IN_FLIGHT[key]
+        for stage in (grading_started, saving_started):
+            if not stage.done():
+                stage.set_result(False)
+        # 取一次异常：等待者可能都已断开，所以意料之外的错误要在这里记日志。
+        # 普通接口里仍在等待的请求，uvicorn 还会各记一条异常栈。
+        error = None if task.cancelled() else task.exception()
+        if error and not isinstance(error, (HTTPException, AiGatewayError)):
+            logger.error("forest grading failed", exc_info=error)
+
+    flight = _IN_FLIGHT[key] = _InFlight(
+        quiz_id, payload, grading_started, saving_started, loop.create_task(run())
+    )
+    flight.task.add_done_callback(finished)
+    return flight
+
+
 def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  # noqa: C901
     router = APIRouter(prefix="/api/forest", tags=["forest"])
     get_current_user = create_get_current_user(session_dependency)
@@ -170,25 +254,8 @@ def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  #
         session: Session = Depends(session_dependency),
     ) -> ForestAttemptRead:
         factory = session_factory_from_session(session)
-        existing = await run_db(
-            factory, existing_submission, current_user.uid, quiz_id, payload
-        )
-        if existing:
-            return ForestAttemptRead.model_validate(existing["attempt"])
-        questions, version = await run_db(
-            factory, prepare_submission, current_user.uid, quiz_id, payload
-        )
-        grading = await grade_quiz_answers(current_user.uid, questions, payload.answers)
-        result = await run_db(
-            factory,
-            persist_submission,
-            current_user.uid,
-            quiz_id,
-            payload,
-            questions,
-            version,
-            grading,
-        )
+        flight = await _join_grading(factory, current_user.uid, quiz_id, payload)
+        result = await asyncio.shield(flight.task)
         return ForestAttemptRead.model_validate(result["attempt"])
 
     @router.get(
@@ -211,15 +278,12 @@ def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  #
         session: Session = Depends(session_dependency),
     ) -> StreamingResponse:
         factory = session_factory_from_session(session)
-        existing = await run_db(
-            factory, existing_submission, current_user.uid, quiz_id, payload
-        )
-        questions, version = (
-            ([], "")
-            if existing
-            else await run_db(
-                factory, prepare_submission, current_user.uid, quiz_id, payload
-            )
+        flight = await _join_grading(factory, current_user.uid, quiz_id, payload)
+        # 不需要调用模型（已有结果或校验没通过）时在开流前取结果，错误仍用 HTTP 状态码。
+        existing = (
+            None
+            if await asyncio.shield(flight.grading_started)
+            else await asyncio.shield(flight.task)
         )
 
         async def event_generator() -> AsyncGenerator[str, None]:
@@ -230,23 +294,11 @@ def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  #
                 yield _sse(
                     "status", {"phase": "grading", "message": "正在批改你的答案…"}
                 )
-                grading = await grade_quiz_answers(
-                    current_user.uid, questions, payload.answers
-                )
-                yield _sse(
-                    "status", {"phase": "analyzing", "message": "正在分析学习进度…"}
-                )
-                result = await run_db(
-                    factory,
-                    persist_submission,
-                    current_user.uid,
-                    quiz_id,
-                    payload,
-                    questions,
-                    version,
-                    grading,
-                )
-                yield _sse("done", result)
+                if await asyncio.shield(flight.saving_started):
+                    yield _sse(
+                        "status", {"phase": "analyzing", "message": "正在分析学习进度…"}
+                    )
+                yield _sse("done", await asyncio.shield(flight.task))
             except AiGatewayError as exc:
                 yield _sse(
                     "error",
@@ -263,7 +315,7 @@ def create_forest_router(session_dependency: SessionDependency) -> APIRouter:  #
                 )
             except Exception:
                 # 内部异常的原文（常是英文、带实现细节）不给学生看（验收 RT-9）。
-                logger.exception("forest grading stream failed")
+                # 异常栈已由批改任务记录，这里不重复记。
                 yield _sse("error", {"message": GRADING_FAILED, "status_code": 500})
 
         return StreamingResponse(
