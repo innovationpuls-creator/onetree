@@ -11,6 +11,7 @@ from sqlalchemy.engine.reflection import Inspector
 from sqlmodel import Session, select
 
 from app.knowledge_base_schema import (
+    create_textbook_upload_cleanup_table,
     enforce_single_active_ingestion_job,
     upgrade_textbook_content_revision,
 )
@@ -69,6 +70,7 @@ def run_schema_upgrades(engine: Engine) -> None:
             _ensure_knowledge_base_unique_constraints(connection, inspector)
             enforce_single_active_ingestion_job(connection)
             upgrade_textbook_content_revision(connection)
+            create_textbook_upload_cleanup_table(connection)
             _upgrade_textbook_section_content_original_column(connection, inspector)
             _recalculate_knowledge_gap_follow_counts(connection, inspector)
             _upgrade_user_role_column(connection, inspector)

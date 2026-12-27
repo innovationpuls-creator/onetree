@@ -82,3 +82,18 @@ def upgrade_textbook_content_revision(connection: Connection) -> None:
             "ADD COLUMN IF NOT EXISTS content_revision INTEGER NOT NULL DEFAULT 0"
         )
     )
+
+
+def create_textbook_upload_cleanup_table(connection: Connection) -> None:
+    """Create the retry queue table for deleted or failed textbook uploads."""
+    inspector = inspect(connection)
+    if inspector.has_table("textbookuploadcleanup"):
+        return
+    connection.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS textbookuploadcleanup ("
+            "path VARCHAR(1024) PRIMARY KEY, "
+            "available_at TIMESTAMP WITHOUT TIME ZONE NOT NULL"
+            ")"
+        )
+    )
