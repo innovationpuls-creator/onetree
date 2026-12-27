@@ -52,7 +52,7 @@ function setup(found: Partial<SectionSearchResult> = {}) {
 				return { textbook_id: "tb", textbook_title: "Trees", section_id, title: "1.1 T", chapter: 1, text: "Body", total_chars: 10, offset };
 			},
 			async searchSections() {
-				return { mode: "vector", results: [HIT], published_total: 3, searchable_total: 3, ...found };
+				return { mode: "vector", results: [HIT], published_total: 3, searchable_total: 3, semantic_total: 3, ...found };
 			},
 		},
 		outlines,
@@ -102,14 +102,29 @@ describe("textbook navigation tools", () => {
 
 	it("says what a search could not see", async () => {
 		expect(await setup().use("searchSections", { query: "heap" })).toContain("tb｜Trees｜chapter=2｜s9｜2.4 Heaps");
-		const partial = await setup({ mode: "full_text", searchable_total: 1, results: [] }).use("searchSections", { query: "heap" });
+		const partial = await setup({ mode: "full_text", searchable_total: 1, semantic_total: 0, results: [] }).use("searchSections", { query: "heap" });
 		expect(partial).toContain("2 本还没有建好索引");
 		expect(partial).toContain("语义搜索暂不可用");
 		expect(partial).toContain("没有找到相关小节");
 	});
 
+	it("reports lexical and semantic coverage independently", async () => {
+		const reply = await setup({ mode: "hybrid", semantic_total: 1 }).use("searchSections", { query: "heap" });
+		expect(reply).toContain("语义搜索只覆盖部分教材（1/3 本）");
+		expect(reply).toContain("另有 2 本按字面词匹配");
+		expect(reply).not.toContain("还没有建好");
+	});
+
+	it("counts unindexed books apart from those matched by words", async () => {
+		const reply = await setup({ mode: "hybrid", searchable_total: 2, semantic_total: 1 }).use("searchSections", { query: "heap" });
+		expect(reply).toContain("1 本还没有建好索引");
+		expect(reply).toContain("语义搜索只覆盖部分教材（1/3 本）");
+		expect(reply).toContain("另有 1 本按字面词匹配");
+		expect(NAVIGATION_RULE).toContain("语义搜索只覆盖部分教材");
+	});
+
 	it("states what a search could not do in the words the rule uses", async () => {
-		const reply = await setup({ mode: "full_text", searchable_total: 1, results: [] }).use("searchSections", { query: "heap" });
+		const reply = await setup({ mode: "full_text", searchable_total: 1, semantic_total: 0, results: [] }).use("searchSections", { query: "heap" });
 		for (const words of ["没有找到相关小节", "还没有建好索引", "语义搜索暂不可用"]) {
 			expect(reply).toContain(words);
 			expect(NAVIGATION_RULE).toContain(words);
@@ -227,7 +242,7 @@ const SECTION: Fields<SectionExcerpt> = {
 	total_chars: true,
 	offset: true,
 };
-const SEARCH: Fields<SectionSearchResult> = { mode: true, results: true, published_total: true, searchable_total: true };
+const SEARCH: Fields<SectionSearchResult> = { mode: true, results: true, published_total: true, searchable_total: true, semantic_total: true };
 const HIT_ROW: Fields<SectionSearchResult["results"][number]> = {
 	textbook_id: true,
 	textbook_title: true,

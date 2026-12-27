@@ -152,12 +152,13 @@ describe("planning without a textbook", () => {
 	});
 
 	it.each([
-		["a search of the whole library is enough", "vector", 1, "draft"],
-		["a search that missed some textbooks is not", "vector", 0, undefined],
-		["a search that only matched words is not", "full_text", 1, undefined],
-	] as const)("%s to say that no textbook fits", async (_name, mode, searchable, status) => {
+		["a semantic search of the whole library is enough", "vector", 2, 2, "draft"],
+		["a search that missed some textbooks is not", "vector", 1, 1, undefined],
+		["a hybrid search of the whole library is not", "hybrid", 2, 1, undefined],
+		["a search that only matched words is not", "full_text", 2, 0, undefined],
+	] as const)("%s to say that no textbook fits", async (_name, mode, searchable, semantic, status) => {
 		ctx("g6");
-		h.backend.searchSections = async () => ({ mode, results: [], published_total: 1, searchable_total: searchable });
+		h.backend.searchSections = async () => ({ mode, results: [], published_total: 2, searchable_total: searchable, semantic_total: semantic });
 		h.primary.queue.push(delegateIntake, { tool: "search_sections", args: { query: "nursing" } }, generalDraft, { text: "好的。" });
 		await h.send("g6", "我想学基础护理");
 		expect(savedDraft()?.status).toBe(status);
@@ -166,7 +167,7 @@ describe("planning without a textbook", () => {
 	it("a search of an empty library needs no second look", async () => {
 		ctx("g7");
 		// With nothing published the backend has no vectors, so it answers by words.
-		h.backend.searchSections = async () => ({ mode: "full_text", results: [], published_total: 0, searchable_total: 0 });
+		h.backend.searchSections = async () => ({ mode: "full_text", results: [], published_total: 0, searchable_total: 0, semantic_total: 0 });
 		h.primary.queue.push(delegateIntake, { tool: "search_sections", args: { query: "nursing" } }, generalDraft, { text: "好的。" });
 		await h.send("g7", "我想学基础护理");
 		expect(JSON.stringify(h.primary.requests)).not.toContain("请先调用 list_textbooks");

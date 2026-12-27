@@ -469,7 +469,7 @@ export function fakeBackend(): FakeBackend {
 					score: 0.5,
 				})),
 			);
-			return { mode: "vector", results, published_total: backend.textbooks.length, searchable_total: backend.textbooks.length };
+			return { mode: "vector", results, published_total: backend.textbooks.length, searchable_total: backend.textbooks.length, semantic_total: backend.textbooks.length };
 		},
 		async registerKnowledgeGap(topic, summary) {
 			const gapId = `gap-${backend.gaps.length + 1}`;

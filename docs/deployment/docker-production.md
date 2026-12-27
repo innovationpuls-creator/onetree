@@ -367,7 +367,7 @@ dc() { docker compose --env-file /opt/onetree/.env.production -f /opt/onetree/de
    docker stats --no-stream
    ```
 
-   `embedding` 应为 healthy。worker 逐本重建索引，重建好的教材 `embedding_model` 为 `qwen3-embedding-0.6b-q8_0`；全部完成前，向量搜索只覆盖已重建的教材。日志中的 `section_search_degraded` 表示那次搜索退回了全文检索，`section_index_embedding_unavailable` 表示生成向量失败（服务不可用，或一批 16 段超过 60 秒）。
+   `embedding` 应为 healthy。worker 逐本重建索引，重建好的教材 `embedding_model` 为 `qwen3-embedding-0.6b-q8_0`。已有全文索引、还没有当前模型向量的教材仍可按字面匹配。字面索引优先使用小节原文，只有缺少原文时使用译文。日志中的 `section_search_degraded` 表示那次搜索退回了全文检索，`section_index_embedding_unavailable` 表示生成向量失败（服务不可用，或一批 16 段超过 60 秒）。
 
 嵌入服务一次只处理一个请求。建索引期间，搜索的查询要排在当前这批之后，等待超过 3 秒就退回全文检索。
 

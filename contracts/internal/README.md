@@ -7,3 +7,13 @@
 | `mixed-source-courses.json` | 网关 `test/sourceMode.test.ts`、后端 `tests/test_source_mode_flow.py` | 无教材课与教材课混排的草案：`submitted_courses` 经网关校验得到 `accepted_courses`，后端再用它走完路径、大纲和正文 |
 | `chat-agents.json` | 网关 `test/chat.test.ts`、前端 `src/lib/chatAgents.test.ts` | 对话流里的智能体名、显示名，以及画像、路径、大纲生成后的更新类型 |
 | `textbook-tools.json` | 后端 `tests/test_textbook_reading_and_search.py`、网关 `test/textbookNavigation.test.ts` | 教材分级阅读与搜索四个内部接口（`chapters`、`chapter`、`section`、`search`）的字段 |
+
+## 教材小节搜索
+
+`published_total` 统计已发布教材。`searchable_total` 统计本次检索可查的教材，`semantic_total` 统计其中实际参与语义检索的教材。两者均按候选范围统计，与关键词有没有命中无关。空索引不计入覆盖。
+
+- `vector` 表示本次可查教材均使用当前模型的向量进行语义检索。
+- `hybrid` 表示用当前模型的向量做语义检索，同时对只有全文索引或向量来自旧模型的教材按字面检索。两个结果列表各自排序，合并时交替取结果，从语义结果开始。每个教材的同一小节最多出现一次。`score` 是各自检索方式的得分。
+- `full_text` 表示本次只按字面检索，`semantic_total` 为 0。
+
+**译文是否可搜**：索引（全文和向量）只取小节原文，原文为空时才取译文。原文和译文同时存在时，译文不进入索引：只出现在译文里的词按字面匹配不到，向量也只由原文生成。

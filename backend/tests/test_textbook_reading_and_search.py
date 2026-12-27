@@ -230,6 +230,7 @@ def test_reading_goes_from_textbook_to_chapter_to_section(engine: Engine) -> Non
         "results": [],
         "published_total": 1,
         "searchable_total": 0,
+        "semantic_total": 0,
     }
 
 
@@ -240,6 +241,7 @@ def test_vector_search_ranks_back_matter_lower(engine: Engine, pgvector: None) -
     found = _search(engine, client, "stack")
     assert fake.inputs[-1] == "Q: stack"
     assert found["mode"] == "vector" and found["searchable_total"] == 1
+    assert found["semantic_total"] == 1
     assert [row["section_id"] for row in found["results"][:2]] == ["s2", "s3"]
     top = found["results"][0]
     assert top["chapter"] == 1 and top["chapter_label"] == "第 1 章 Lists"
@@ -471,7 +473,7 @@ def test_worker_pauses_when_a_refresh_raises(
     assert len(calls) == 2
 
 
-def test_textbook_without_sections_is_done_once(engine: Engine) -> None:
+def test_textbook_without_sections_is_done_once(engine: Engine, pgvector: None) -> None:
     with Session(engine) as session:
         session.add(
             Textbook(
@@ -482,7 +484,24 @@ def test_textbook_without_sections_is_done_once(engine: Engine) -> None:
             )
         )
         session.commit()
-    assert _refresh(engine, FakeEmbeddings().client(), 5)[-1] == "idle"
+    fake = FakeEmbeddings()
+    client = fake.client()
+    assert _refresh(engine, client, 5)[-1] == "idle"
+    found = _search(engine, client, "stack")
+    assert found["mode"] == "vector" and found["published_total"] == 2
+    assert found["searchable_total"] == found["semantic_total"] == 1
+    with Session(engine) as session:
+        session.get(Textbook, "tb").student_availability_status = "unpublished"
+        session.commit()
+    fake.inputs.clear()
+    assert _search(engine, client, "stack") == {
+        "mode": "full_text",
+        "results": [],
+        "published_total": 1,
+        "searchable_total": 0,
+        "semantic_total": 0,
+    }
+    assert not fake.inputs
 
 
 def test_embedding_settings_and_answers_are_checked() -> None:
@@ -796,7 +815,6 @@ def test_new_routes_need_the_token_and_answer_with_these_keys(engine: Engine) ->
         "total_chars",
         "offset",
     }
-    assert set(search) == {"mode", "results", "published_total", "searchable_total"}
     assert set(search["results"][0]) == {
         "textbook_id",
         "textbook_title",
@@ -868,8 +886,9 @@ def test_one_textbook_with_unusable_vectors_does_not_spoil_the_search(
     _refresh(engine, client, 6)
     assert _models(engine) == {"tb": "", "tb-2": "fake@1", "tb-3": "fake@1"}
     found = _search(engine, client, "stack")
-    assert found["mode"] == "vector" and found["searchable_total"] == 2
-    assert {row["textbook_id"] for row in found["results"]} == {"tb-2", "tb-3"}
+    assert found["mode"] == "hybrid" and found["searchable_total"] == 3
+    assert found["semantic_total"] == 2
+    assert {row["textbook_id"] for row in found["results"]} == {"tb", "tb-2", "tb-3"}
     assert all(math.isfinite(row["score"]) for row in found["results"])
     fake.spoiled = ""
     assert _refresh(engine, client, 2) == ["indexed", "idle"]
@@ -969,6 +988,24 @@ def test_outage_leaves_a_chinese_textbook_searchable(engine: Engine) -> None:
     assert {"c3", "s2"} <= set(found("stack 根节点"))
 
 
+def test_lexical_index_uses_translation_only_when_original_is_missing(
+    engine: Engine,
+) -> None:
+    with Session(engine) as session:
+        session.get(TextbookSectionContent, "tb-s1").content_zh = "微积分"
+        translated_only = session.get(TextbookSectionContent, "tb-s2")
+        translated_only.content_original = ""
+        translated_only.content_zh = "微积分"
+        session.commit()
+    assert _index(engine, None) == ["indexed", "idle"]
+    assert [
+        row["section_id"] for row in _search(engine, None, "微积分")["results"]
+    ] == ["s2"]
+    assert [row["section_id"] for row in _search(engine, None, "queue")["results"]] == [
+        "s1"
+    ]
+
+
 def test_a_nul_character_in_the_query_is_dropped(engine: Engine) -> None:
     _index(engine, None)
     app = FastAPI()
@@ -1035,7 +1072,7 @@ def test_an_index_of_another_version_is_not_searched(
     assert _search(engine, None, "先进先出")["results"] == []
 
 
-def test_a_half_finished_model_change_searches_only_the_new_vectors(
+def test_a_half_finished_model_change_supplements_new_vectors_by_words(
     engine: Engine, pgvector: None
 ) -> None:
     _more_textbooks(engine)
@@ -1044,8 +1081,83 @@ def test_a_half_finished_model_change_searches_only_the_new_vectors(
     newer = fake.client("fake@2")
     assert _refresh(engine, newer, 1) == ["indexed"]
     assert sorted(_models(engine).values()) == ["fake@1", "fake@1", "fake@2"]
-    assert _textbooks_found(engine, newer) == {"tb"}
-    assert _search(engine, newer, "stack")["searchable_total"] == 1
+    found = _search(engine, newer, "stack")
+    assert found["mode"] == "hybrid"
+    assert found["searchable_total"] == 3 and found["semantic_total"] == 1
+    assert {row["textbook_id"] for row in found["results"]} == {"tb", "tb-2", "tb-3"}
+    # Older vectors are never used, even if there are no lexical matches.
+    found = _search(engine, newer, "unmatched")
+    assert {row["textbook_id"] for row in found["results"]} == {"tb"}
+    assert found["mode"] == "hybrid" and found["semantic_total"] == 1
+
+
+def test_search_covers_lexically_indexed_books_through_vector_rollout(
+    engine: Engine, pgvector: None
+) -> None:
+    _more_textbooks(engine)
+    with Session(engine) as session:
+        for book in ("tb-2", "tb-3"):
+            session.get(TextbookSectionContent, f"{book}-s5").content_original = (
+                "Differential calculus. " * 200
+            )
+        session.commit()
+    fake = FakeEmbeddings()
+    client = fake.client()
+    assert _refresh(engine, client, 3) == ["indexed"] * 3
+    found = _search(engine, client, "calculus")
+    assert found["mode"] == "full_text"
+    assert found["published_total"] == found["searchable_total"] == 3
+    assert found["semantic_total"] == 0 and not fake.inputs
+    assert {(row["textbook_id"], row["section_id"]) for row in found["results"]} == {
+        ("tb-2", "s5"),
+        ("tb-3", "s5"),
+    }
+    assert len(found["results"]) == 2
+
+    def books_found() -> set[str]:
+        """Every book mentions stacks; a section must not be listed twice."""
+        rows = _search(engine, client, "stack")["results"]
+        sections = [(row["textbook_id"], row["section_id"]) for row in rows]
+        assert len(sections) == len(set(sections))
+        return {textbook_id for textbook_id, _ in sections}
+
+    everything = {"tb", "tb-2", "tb-3"}
+    assert books_found() == everything  # no vectors yet
+
+    assert _refresh(engine, client, 1) == ["indexed"]
+    assert books_found() == everything  # one book of three has vectors
+    app = FastAPI()
+    app.include_router(create_internal_router(engine, "token", embedding_client=client))
+    http = TestClient(app, headers={"X-Internal-Token": "token"})
+    response = http.get(
+        "/internal/knowledge-base/section-search",
+        params={"query": "calculus", "limit": 2},
+    )
+    assert response.status_code == 200
+    found = response.json()
+    assert [row["textbook_id"] for row in found["results"]] == ["tb", "tb-2"]
+    assert found["results"][1]["section_id"] == "s5"
+    assert found["mode"] == "hybrid"
+    assert found["published_total"] == found["searchable_total"] == 3
+    assert found["semantic_total"] == 1
+
+    fake.down = True
+    found = _search(engine, client, "calculus")
+    assert found["mode"] == "full_text" and found["semantic_total"] == 0
+    assert found["published_total"] == found["searchable_total"] == 3
+    assert [row["textbook_id"] for row in found["results"]] == ["tb-2", "tb-3"]
+    fake.down = False
+
+    assert _refresh(engine, client, 3) == ["indexed", "indexed", "idle"]
+    found = _search(engine, client, "calculus")
+    assert found["mode"] == "vector"
+    assert (
+        found["published_total"]
+        == found["searchable_total"]
+        == found["semantic_total"]
+        == 3
+    )
+    assert books_found() == everything
 
 
 def test_a_database_error_in_the_vector_query_falls_back_to_words(

@@ -230,8 +230,8 @@ export interface SectionExcerpt {
 }
 
 export interface SectionSearchResult {
-	/** The route that really answered; "full_text" is the degraded one. */
-	mode: "vector" | "full_text";
+	/** The routes that could search the indexed books on this request. */
+	mode: "vector" | "hybrid" | "full_text";
 	results: Array<{
 		textbook_id: string;
 		textbook_title: string;
@@ -245,6 +245,8 @@ export interface SectionSearchResult {
 	published_total: number;
 	/** Published textbooks this search could look into. */
 	searchable_total: number;
+	/** Published textbooks searched using usable vectors from the current model. */
+	semantic_total: number;
 }
 
 /** 按草案保存某个年级的路径，后端算出的将被删除的内容；`warnings` 可直接给学生看。 */

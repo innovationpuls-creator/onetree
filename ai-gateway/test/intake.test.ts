@@ -248,7 +248,7 @@ describe("searching the library", () => {
 	] as const)("search %s, browsing still produces a draft", async (_name, mode, told) => {
 		ctx("s2h");
 		stockLibrary();
-		h.backend.searchSections = async () => ({ mode, results: [], published_total: 1, searchable_total: 1 });
+		h.backend.searchSections = async () => ({ mode, results: [], published_total: 1, searchable_total: 1, semantic_total: mode === "vector" ? 1 : 0 });
 		h.primary.queue.push(delegate, search, ...browse, proposeOn("tb-ds-s2"));
 		await h.send("s2h", "规划数据结构");
 		expect(JSON.stringify(h.primary.requests[2]!.body.messages)).toContain(told);

@@ -1,4 +1,4 @@
-"""Finds textbook sections by meaning, or by words when vectors are unavailable."""
+"""Searches textbook sections by meaning and fills gaps by matching words."""
 
 from __future__ import annotations
 
@@ -23,31 +23,45 @@ MAX_QUERY_CHARS = 500
 _EXTENSION = "vector"
 _CHINESE_RUN = re.compile(r"[\u3400-\u9fff]+")
 
-_CANDIDATES = """
+_LIVE_CHUNKS = """
     FROM textbooksectionindex i
-    JOIN textbook t USING (textbook_id)
-    JOIN textbookindexstate s USING (textbook_id)
+    JOIN textbooksectioncontent c USING (textbook_id, section_id)
+"""
+_BOOKS = f"""
+    SELECT t.textbook_id,
+           EXISTS (SELECT 1 {_LIVE_CHUNKS}
+                   WHERE i.textbook_id = s.textbook_id) AS searchable,
+           CASE WHEN s.embedding_model = :model THEN
+               EXISTS (SELECT 1 {_LIVE_CHUNKS}
+                       WHERE i.textbook_id = s.textbook_id
+                         AND i.embedding IS NOT NULL)
+               ELSE false
+           END AS semantic
+    FROM textbook t
+    LEFT JOIN textbookindexstate s
+        ON s.textbook_id = t.textbook_id AND s.index_version = :version
     WHERE t.student_availability_status = 'published'
-      AND s.index_version = :version
 """
 
 
 def _best_sections(score: str, condition: str) -> str:
     """The best chunk stands for its section."""
     return f"""
-        SELECT best.*, c.title AS section_title FROM (
+        SELECT * FROM (
             SELECT DISTINCT ON (textbook_id, section_id)
-                   textbook_id, section_id, content, score
+                   textbook_id, section_id, content, section_title, score
             FROM (
                 SELECT i.textbook_id, i.section_id, i.content, i.chunk_index,
+                       c.title AS section_title,
                        ({score})
                        * CASE WHEN i.back_matter THEN :weight ELSE 1 END AS score
-                {_CANDIDATES} AND {condition}
+                {_LIVE_CHUNKS}
+                JOIN books b USING (textbook_id)
+                WHERE {condition}
             ) scored
             ORDER BY textbook_id, section_id, score DESC, chunk_index
         ) best
-        JOIN textbooksectioncontent c USING (textbook_id, section_id)
-        ORDER BY best.score DESC, textbook_id, section_id
+        ORDER BY score DESC, textbook_id, section_id
         LIMIT :limit
     """
 
@@ -55,26 +69,19 @@ def _best_sections(score: str, condition: str) -> str:
 def search_sections(
     session: Session, client: EmbeddingClient | None, query: str, limit: int = 10
 ) -> dict:
-    """Best sections first. ``mode`` tells which route really answered."""
+    """Search published section indexes using every available retrieval route."""
     # PostgreSQL cannot take a NUL character.
     query = query.replace("\x00", "").strip()[:MAX_QUERY_CHARS]
-    rows = _by_vector(session, client, query, limit) if client else None
-    mode = "vector" if rows is not None else "full_text"
-    if rows is None:
-        rows = _by_words(session, query, limit)
-    model = client.settings.model_id if client and mode == "vector" else None
-    published, searchable = _coverage(session, model)
-    return {
-        "mode": mode,
-        "results": _describe(session, rows),
-        "published_total": published,
-        "searchable_total": searchable,
-    }
+    if client:
+        found = _by_vector(session, client, query, limit)
+        if found is not None:
+            return found
+    return _search_index(session, query, limit)
 
 
 def _by_vector(
     session: Session, client: EmbeddingClient, query: str, limit: int
-) -> list | None:
+) -> dict | None:
     """``None`` when this route cannot be used; the reason is logged."""
     schema = session.execute(
         text(
@@ -87,7 +94,10 @@ def _by_vector(
         logger.warning("section_search_degraded reason=no_vector_extension")
         return None
     model = client.settings.model_id
-    if _coverage(session, model)[1] == 0:
+    if not session.execute(
+        text(f"SELECT EXISTS (SELECT 1 FROM ({_BOOKS}) books WHERE semantic)"),
+        {"model": model, "version": INDEX_VERSION},
+    ).scalar():
         logger.warning("section_search_degraded reason=no_vectors")
         return None
     session.rollback()  # no pooled connection is held while the model works
@@ -101,26 +111,26 @@ def _by_vector(
         f"{schema}.cosine_distance(i.embedding::{kind},"
         f" CAST(CAST(:vector AS real[]) AS {kind}))"
     )
-    statement = _best_sections(
-        f"1 - {distance}", "s.embedding_model = :model AND i.embedding IS NOT NULL"
-    )
-    parameters = {
-        "vector": vector,
-        "model": model,
-        "version": INDEX_VERSION,
-        "weight": BACK_MATTER_WEIGHT,
-        "limit": limit,
-    }
     try:
         with session.begin_nested():
-            return list(session.execute(text(statement), parameters))
+            return _search_index(
+                session, query, limit, model=model, vector=vector, distance=distance
+            )
     except DBAPIError as error:
         reason = type(error.orig).__name__
         logger.warning("section_search_degraded reason=database_%s", reason)
         return None
 
 
-def _by_words(session: Session, query: str, limit: int) -> list:
+def _search_index(
+    session: Session,
+    query: str,
+    limit: int,
+    *,
+    model: str | None = None,
+    vector: list[float] | None = None,
+    distance: str | None = None,
+) -> dict:
     any_word = (
         "replace(plainto_tsquery('english', :query)::text, ' & ', ' | ')::tsquery"
     )
@@ -128,6 +138,7 @@ def _by_words(session: Session, query: str, limit: int) -> list:
     matches = f"i.search_vector @@ {any_word}"
     parameters = {
         "query": query,
+        "model": model,
         "version": INDEX_VERSION,
         "weight": BACK_MATTER_WEIGHT,
         "limit": limit,
@@ -140,8 +151,54 @@ def _by_words(session: Session, query: str, limit: int) -> list:
         score = f"{found} + {score}"
         matches = f"({matches} OR {found} > 0)"
         parameters["pieces"] = pieces
-    statement = _best_sections(score, matches)
-    return list(session.execute(text(statement), parameters))
+    words = _best_sections(score, f"b.searchable AND NOT b.semantic AND {matches}")
+    ranked = """
+        SELECT hits.*, row_number() OVER (ORDER BY score DESC, textbook_id, section_id)
+            AS position, {priority} AS priority
+        FROM ({hits}) hits
+    """
+    results = ranked.format(hits=words, priority=1)
+    if distance is not None:
+        vectors = _best_sections(
+            f"1 - {distance}", "b.semantic AND i.embedding IS NOT NULL"
+        )
+        results += " UNION ALL " + ranked.format(hits=vectors, priority=0)
+        parameters["vector"] = vector
+
+    # Coverage and both lists use one snapshot. The book sets are disjoint, and
+    # _best_sections deduplicates chunks within each set. Interleave by rank so
+    # both lists get a slot when both have hits and there is room for two.
+    statement = f"""
+        WITH books AS ({_BOOKS}),
+        coverage AS (
+            SELECT count(*) AS published_total,
+                   count(*) FILTER (WHERE searchable) AS searchable_total,
+                   count(*) FILTER (WHERE semantic) AS semantic_total
+            FROM books
+        ),
+        hits AS (
+            {results}
+            ORDER BY position, priority
+            LIMIT :limit
+        )
+        SELECT coverage.*, hits.*
+        FROM coverage LEFT JOIN hits ON true
+        ORDER BY position, priority
+    """
+    rows = session.execute(text(statement), parameters).all()
+    published, searchable, semantic = rows[0][:3]
+    mode = "full_text"
+    if semantic > 0:
+        mode = "hybrid" if semantic < searchable else "vector"
+    return {
+        "mode": mode,
+        "results": _describe(
+            session, [row for row in rows if row.textbook_id is not None]
+        ),
+        "published_total": published,
+        "searchable_total": searchable,
+        "semantic_total": semantic,
+    }
 
 
 def _chinese_pieces(query: str) -> list[str]:
@@ -156,21 +213,6 @@ def _chinese_pieces(query: str) -> list[str]:
         for start in range(max(1, len(run) - 1))
     )
     return list(dict.fromkeys(pieces))
-
-
-def _coverage(session: Session, model: str | None) -> tuple[int, int]:
-    """Published textbooks, and how many of them this route can search."""
-    row = session.execute(
-        text(
-            "SELECT count(*), count(s.textbook_id) FROM textbook t"
-            " LEFT JOIN textbookindexstate s ON s.textbook_id = t.textbook_id"
-            " AND s.index_version = :version"
-            " AND (CAST(:model AS text) IS NULL OR s.embedding_model = :model)"
-            " WHERE t.student_availability_status = 'published'"
-        ),
-        {"version": INDEX_VERSION, "model": model},
-    ).one()
-    return row[0], row[1]
 
 
 def _describe(session: Session, rows: list) -> list[dict]:
