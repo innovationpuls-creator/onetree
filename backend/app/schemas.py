@@ -431,9 +431,15 @@ class TextbookCreateRequest(BaseModel):
 class TextbookRead(TextbookCreateRequest):
     model_config = ConfigDict(from_attributes=True)
 
+    content_revision: int
     published_at: datetime | None = None
     unpublished_at: datetime | None = None
     archived_at: datetime | None = None
+
+
+class TextbookOutlineUpdateRequest(BaseModel):
+    outline: dict[str, object]
+    expected_revision: int = Field(ge=0)
 
 
 class TextbookSectionContentCreateRequest(BaseModel):

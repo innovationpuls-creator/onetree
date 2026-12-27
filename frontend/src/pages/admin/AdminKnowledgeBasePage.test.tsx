@@ -50,6 +50,7 @@ const source: KnowledgeSource = {
 };
 
 const textbook: Textbook = {
+	content_revision: 0,
 	textbook_id: "textbook-1",
 	source_id: "source-1",
 	title: "Agent 开发入门",

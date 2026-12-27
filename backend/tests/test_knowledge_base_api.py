@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -1487,46 +1489,87 @@ def test_notice_read_only_marks_owned_notice(tmp_path: Path, monkeypatch) -> Non
         assert second_notice.read_at is None
 
 
-def test_admin_update_textbook_outline(tmp_path: Path, monkeypatch) -> None:
+def test_admin_revises_textbook_after_unpublish(tmp_path: Path, monkeypatch) -> None:
     client = make_client(tmp_path, monkeypatch)
     headers = admin_headers(client)
-
     client.post(
         "/api/admin/knowledge-base/sources",
         headers=headers,
         json=admitted_source_payload(),
     )
+    original = structured_textbook_payload(textbook_id="textbook-outline-test")
+    original["textbook"]["outline"] = {
+        "sections": [
+            {"section_id": "1", "title": "矩阵", "depth": 1},
+            {
+                "section_id": "1.1",
+                "title": "矩阵乘法",
+                "depth": 2,
+                "parent_section_id": "1",
+            },
+        ]
+    }
     create_res = client.post(
         "/api/admin/knowledge-base/textbooks",
         headers=headers,
-        json=structured_textbook_payload(textbook_id="textbook-outline-test"),
+        json=original,
     )
     assert create_res.status_code == 201
+    base = "/api/admin/knowledge-base/textbooks/textbook-outline-test"
 
-    new_outline = {
-        "chapters": [
-            {
-                "chapter_number": 1,
-                "title": "更新后的第一章",
-                "sections": [{"section_id": "sec_1_1", "title": "更新后的1.1小节"}],
-            }
-        ]
+    published = client.post(f"{base}/publish", headers=headers)
+    assert published.status_code == 200
+    parent, leaf = original["textbook"]["outline"]["sections"]
+    new_outline = {"sections": [parent, {**leaf, "title": "矩阵乘法新标题"}]}
+    payload = {
+        "outline": new_outline,
+        "expected_revision": published.json()["content_revision"],
     }
-
-    put_res = client.put(
-        "/api/admin/knowledge-base/textbooks/textbook-outline-test/outline",
-        headers=headers,
-        json=new_outline,
+    assert (
+        client.put(f"{base}/outline", headers=headers, json=payload).status_code == 409
     )
-    assert put_res.status_code == 200
-    assert put_res.json()["outline"] == new_outline
-    assert put_res.json()["outline_review_status"] == "approved"
 
-    with Session(get_engine()) as session:
-        tb = session.get(Textbook, "textbook-outline-test")
-        assert tb is not None
-        assert tb.outline == new_outline
-        assert tb.outline_review_status == "approved"
+    unpublished = client.post(f"{base}/unpublish", headers=headers)
+    assert unpublished.status_code == 200
+    stale = client.put(f"{base}/outline", headers=headers, json=payload)
+    assert stale.status_code == 409
+    payload["expected_revision"] = unpublished.json()["content_revision"]
+
+    invalid_outlines = (
+        {"sections": [{"section_id": "missing", "title": "缺正文"}]},
+        {"sections": [{**parent, "parent_section_id": "1.1"}, leaf]},
+        {"sections": new_outline["sections"] * 2},
+        {"chapters": [{"chapter_number": 1, "title": "新层级", **new_outline}]},
+    )
+    for outline in invalid_outlines:
+        rejected = client.put(
+            f"{base}/outline", headers=headers, json={**payload, "outline": outline}
+        )
+        assert rejected.status_code == 400
+
+    gate = Barrier(2)
+
+    def save_outline():
+        gate.wait(timeout=5)
+        return client.put(f"{base}/outline", headers=headers, json=payload)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(save_outline) for _ in range(2)]
+        responses = [future.result(timeout=10) for future in pending]
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    revised = next(response.json() for response in responses if response.is_success)
+    assert revised["outline"] == new_outline
+    assert revised["outline_review_status"] == "approved"
+    assert revised["student_availability_status"] == "unpublished"
+
+    sections = client.get(f"{base}/sections", headers=headers).json()
+    assert sections[0]["section_id"] == "1.1"
+    assert sections[0]["title"] == "矩阵乘法新标题"
+    assert sections[0]["order_index"] == 1
+    assert sections[0]["content_zh"] == "矩阵乘法的中文正文。"
+    republished = client.post(f"{base}/publish", headers=headers)
+    assert republished.status_code == 200
+    assert republished.json()["outline"] == new_outline
 
 
 def test_admin_generate_textbook_outline_route_is_not_exposed(

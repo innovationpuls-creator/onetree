@@ -345,6 +345,7 @@ class Textbook(SQLModel, table=True):
     download_url: str = Field(default="", max_length=1024)
     file_asset_url: str = Field(default="", max_length=1024)
     outline: dict = Field(default_factory=dict, sa_column=Column(_jsonb))
+    content_revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     ingestion_status: str = Field(default="not_started", index=True, max_length=32)
     outline_review_status: str = Field(default="unreviewed", index=True, max_length=16)
     student_availability_status: str = Field(default="draft", index=True, max_length=16)

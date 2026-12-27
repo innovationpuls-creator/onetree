@@ -113,6 +113,7 @@ export interface AdminKnowledgeBaseApi {
 		token: string,
 		textbookId: string,
 		outline: unknown,
+		expectedRevision: number,
 	): Promise<Textbook>;
 }
 
@@ -324,13 +325,18 @@ export const adminKnowledgeBaseApi: AdminKnowledgeBaseApi = {
 			{ method: "DELETE" },
 		);
 	},
-	updateOutline(token: string, textbookId: string, outline: unknown) {
+	updateOutline(
+		token: string,
+		textbookId: string,
+		outline: unknown,
+		expectedRevision: number,
+	) {
 		return requestJson<Textbook>(
 			token,
 			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}/outline`,
 			{
 				method: "PUT",
-				body: JSON.stringify({ outline }),
+				body: JSON.stringify({ outline, expected_revision: expectedRevision }),
 			},
 		);
 	},

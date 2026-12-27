@@ -30,6 +30,7 @@ export const enabledKnowledgeSource: KnowledgeSourceRead = {
 };
 
 export const unpublishedKnowledgeTextbook: TextbookRead = {
+	content_revision: 0,
 	textbook_id: "textbook-draft-api",
 	source_id: enabledKnowledgeSource.source_id,
 	title: "概率论草稿",

@@ -167,7 +167,7 @@ def upsert_structured_textbook(
     if textbook.student_availability_status == "published":
         raise ValueError("结构化入库不能直接发布教材。")
 
-    stored_textbook = session.get(Textbook, textbook.textbook_id)
+    stored_textbook = lock_textbook_for_update(session, textbook.textbook_id)
     supplied_section_ids = [section.section_id for section in sections]
     _reject_duplicate_section_ids(supplied_section_ids)
 
@@ -175,7 +175,9 @@ def upsert_structured_textbook(
         row["section_id"] for row in outline_summary(textbook.outline)
     }
     if stored_textbook is not None:
-        _reject_published_structured_overwrite(stored_textbook)
+        _check_structured_textbook_replacement(
+            session, stored_textbook, textbook, sections
+        )
         stored_outline_section_ids = {
             row["section_id"] for row in outline_summary(stored_textbook.outline)
         }
@@ -193,8 +195,17 @@ def upsert_structured_textbook(
     if stored_textbook is None:
         stored_textbook = textbook
     else:
-        for key, value in textbook.model_dump().items():
+        editable_fields = textbook.model_dump(
+            exclude={
+                "content_revision",
+                "published_at",
+                "unpublished_at",
+                "archived_at",
+            }
+        )
+        for key, value in editable_fields.items():
             setattr(stored_textbook, key, value)
+        stored_textbook.content_revision += 1
     session.add(stored_textbook)
 
     existing_sections = session.exec(
@@ -741,6 +752,8 @@ def textbook_ingestion_block_reason(textbook: Textbook | None) -> str | None:
             textbook.student_availability_status,
         )
         return f"教材当前处于{label}状态，不能执行整理或覆盖内容。"
+    if textbook.published_at is not None:
+        return "教材已有发布记录，请通过结构化入库修订正文。"
     if textbook.outline_review_status == "approved":
         return "教材大纲已确认，不能执行整理或覆盖内容。"
     return None
@@ -943,6 +956,7 @@ def _replace_textbook_ingestion_content(
     if block_reason is not None:
         raise TextbookIngestionBlockedError(block_reason)
     textbook.outline = outline
+    textbook.content_revision += 1
     session.add(textbook)
     invalidate_section_index(session, textbook.textbook_id)
     existing_sections = session.exec(
@@ -1067,24 +1081,11 @@ def publish_textbook(session: Session, textbook_id: str) -> Textbook:
     if source is None or not is_source_admitted_for_primary_textbook(source):
         session.rollback()
         raise ValueError("教材来源未通过准入校验。")
-    if not _outline_has_named_section(textbook.outline):
-        session.rollback()
-        raise ValueError("教材缺少中文目录。")
-    content_rows = _textbook_content_rows(session, textbook_id)
-    if not _textbook_has_non_empty_content(content_rows):
-        session.rollback()
-        raise ValueError("教材缺少中文正文。")
-    if not _textbook_has_complete_content(content_rows, textbook.outline):
-        session.rollback()
-        raise ValueError("教材缺少完整中文正文。")
-    if _textbook_requires_zh_translation(textbook) and not _textbook_has_zh_content(
-        content_rows,
-        textbook.outline,
-    ):
-        session.rollback()
-        raise ValueError("英文教材缺少中文译写正文。")
-
     try:
+        content_rows = _textbook_content_rows(session, textbook_id)
+        _validate_outline_and_content(textbook, textbook.outline, content_rows)
+        _sync_section_titles(textbook.outline, content_rows)
+        textbook.content_revision += 1
         textbook.outline_review_status = "approved"
         textbook.student_availability_status = "published"
         textbook.published_at = datetime.now(timezone.utc)
@@ -1097,6 +1098,90 @@ def publish_textbook(session: Session, textbook_id: str) -> Textbook:
         raise
     session.refresh(textbook)
     return textbook
+
+
+class TextbookOutlineConflictError(ValueError):
+    """The outline changed or the textbook is not in an editable state."""
+
+
+def update_textbook_outline(
+    session: Session, textbook: Textbook, outline: dict, expected_revision: int
+) -> Textbook:
+    """Confirm title corrections on a locked draft or unpublished textbook."""
+    try:
+        if textbook.student_availability_status == "archived":
+            raise TextbookOutlineConflictError("已归档教材不能修改大纲。")
+        if textbook.student_availability_status == "published":
+            raise TextbookOutlineConflictError("请先下架已发布教材，再修改大纲。")
+        if textbook.content_revision != expected_revision:
+            raise TextbookOutlineConflictError("教材已有新版本，请刷新后再修改大纲。")
+        if _has_active_ingestion_job(session, textbook.textbook_id):
+            raise TextbookIngestionConflictError("请等待教材整理任务完成后再修改大纲。")
+
+        content_rows = _textbook_content_rows(session, textbook.textbook_id)
+        _validate_outline_and_content(textbook, outline, content_rows)
+        # Body order and section IDs are used in student course bindings. An
+        # outline-only update must preserve the structure and those bindings.
+        if _without_outline_titles(outline) != _without_outline_titles(
+            textbook.outline
+        ):
+            raise ValueError("修改教材大纲时必须保留原有章节、小节 ID、层级和顺序。")
+        _sync_section_titles(outline, content_rows)
+        textbook.outline = outline
+        textbook.outline_review_status = "approved"
+        textbook.content_revision += 1
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    session.refresh(textbook)
+    return textbook
+
+
+def _without_outline_titles(value: object) -> object:
+    if isinstance(value, list):
+        return [_without_outline_titles(item) for item in value]
+    if isinstance(value, dict):
+        section_or_chapter = "section_id" in value or "chapter_number" in value
+        return {
+            key: None
+            if key == "title" and section_or_chapter
+            else _without_outline_titles(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _validate_outline_and_content(
+    textbook: Textbook, outline: dict, content_rows: list[TextbookSectionContent]
+) -> None:
+    parents = _validated_outline_parents(outline)
+    if not parents:
+        raise ValueError("教材缺少中文目录。")
+    content_by_id = {row.section_id: row for row in content_rows}
+    nonempty_ids = {
+        row.section_id for row in content_rows if _section_available_content(row)
+    }
+    if not nonempty_ids:
+        raise ValueError("教材缺少中文正文。")
+    leaf_ids = parents.keys() - parents.values()
+    if not leaf_ids.issubset(nonempty_ids):
+        raise ValueError("教材缺少完整中文正文。")
+    if content_by_id.keys() - parents.keys():
+        raise ValueError("教材正文包含目录外的小节。")
+    if _textbook_requires_zh_translation(textbook) and any(
+        not _contains_cjk_text(content_by_id[section_id].content_zh)
+        for section_id in leaf_ids
+    ):
+        raise ValueError("英文教材缺少中文译写正文。")
+
+
+def _sync_section_titles(outline: dict, rows: list[TextbookSectionContent]) -> None:
+    titles = {
+        section["section_id"]: section["title"] for section in outline_summary(outline)
+    }
+    for row in rows:
+        row.title = titles[row.section_id]
 
 
 def list_published_textbooks(
@@ -1485,37 +1570,12 @@ def _get_ingestion_job(session: Session, job_id: str) -> KnowledgeBaseIngestionJ
     return job
 
 
-def _textbook_has_non_empty_content(rows: list[TextbookSectionContent]) -> bool:
-    return any(_section_available_content(row) for row in rows)
-
-
-def _textbook_has_complete_content(
-    rows: list[TextbookSectionContent], outline: object
-) -> bool:
-    content_section_ids = {
-        row.section_id for row in rows if _section_available_content(row)
-    }
-    leaf_section_ids = {row["section_id"] for row in _outline_leaf_summary(outline)}
-    return bool(leaf_section_ids) and leaf_section_ids.issubset(content_section_ids)
-
-
 def _textbook_requires_zh_translation(textbook: Textbook) -> bool:
     return False
 
 
 def _textbook_language_requires_translation(language: str) -> bool:
     return language.strip().lower().startswith("en")
-
-
-def _textbook_has_zh_content(
-    rows: list[TextbookSectionContent], outline: object
-) -> bool:
-    rows_by_section_id = {row.section_id: row for row in rows}
-    for leaf in _outline_leaf_summary(outline):
-        row = rows_by_section_id.get(leaf["section_id"])
-        if row is None or not _contains_cjk_text(row.content_zh):
-            return False
-    return True
 
 
 def _contains_cjk_text(value: str) -> bool:
@@ -1550,9 +1610,44 @@ def textbook_payload_covers_topic(
     return any(normalized_topic in item for item in searchable_text)
 
 
-def _reject_published_structured_overwrite(stored_textbook: Textbook) -> None:
-    if stored_textbook.student_availability_status == "published":
-        raise ValueError("已发布教材不能通过结构化入库覆盖。")
+def _check_structured_textbook_replacement(
+    session: Session,
+    current: Textbook,
+    replacement: Textbook,
+    sections: list[TextbookSectionContent],
+) -> None:
+    if current.student_availability_status in {"published", "archived"}:
+        raise ValueError("已发布或归档的教材不能通过结构化入库覆盖。")
+    if (
+        current.published_at is not None
+        or current.student_availability_status == "unpublished"
+    ):
+        _check_published_textbook_bindings(session, current, replacement, sections)
+    if _has_active_ingestion_job(session, current.textbook_id):
+        raise ValueError("请等待教材整理任务完成后再覆盖教材。")
+
+
+def _check_published_textbook_bindings(
+    session: Session,
+    current: Textbook,
+    replacement: Textbook,
+    sections: list[TextbookSectionContent],
+) -> None:
+    _validate_outline_and_content(replacement, replacement.outline, sections)
+    if _without_outline_titles(replacement.outline) != _without_outline_titles(
+        current.outline
+    ):
+        raise ValueError("已发布过的教材必须保留原有目录结构。")
+
+    def bindings(rows: list[TextbookSectionContent]) -> dict:
+        return {
+            row.section_id: (row.parent_section_id, row.order_index) for row in rows
+        }
+
+    if bindings(sections) != bindings(
+        _textbook_content_rows(session, current.textbook_id)
+    ):
+        raise ValueError("已发布过的教材必须保留原有小节绑定和顺序。")
 
 
 def _reject_duplicate_section_ids(section_ids: list[str]) -> None:
@@ -1597,40 +1692,52 @@ def outline_summary(outline: object) -> list[dict[str, str]]:
     return rows
 
 
-def _outline_leaf_summary(outline: object) -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
+def _validated_outline_parents(outline: dict) -> dict[str, str | None]:
+    parents: dict[str, str | None] = {}
+    for node, nested_parent in _outline_section_nodes(outline):
+        section_id, title = node["section_id"], node.get("title")
+        if (
+            not isinstance(section_id, str)
+            or not section_id.strip()
+            or len(section_id) > 128
+            or not isinstance(title, str)
+            or not title.strip()
+            or len(title) > 256
+        ):
+            raise ValueError("教材小节 ID 或标题无效。")
+        if section_id in parents:
+            raise ValueError("教材小节重复。")
+        parent = node.get("parent_section_id")
+        if parent is not None and not isinstance(parent, str):
+            raise ValueError("教材小节层级无效。")
+        if parent and nested_parent and parent != nested_parent:
+            raise ValueError("教材小节层级无效。")
+        parents[section_id] = parent or nested_parent
 
-    def collect(value: object) -> bool:
-        if isinstance(value, list):
-            has_section = False
-            for item in value:
-                if collect(item):
-                    has_section = True
-            return has_section
-        if not isinstance(value, dict):
-            return False
-
-        section_id = value.get("section_id")
-        title = value.get("title")
-        has_current_section = isinstance(section_id, str) and isinstance(title, str)
-        has_nested_section = False
-        for nested_value in value.values():
-            if isinstance(nested_value, list | dict) and collect(nested_value):
-                has_nested_section = True
-
-        if has_current_section and not has_nested_section:
-            rows.append({"section_id": section_id, "title": title})
-        return has_current_section or has_nested_section
-
-    collect(outline)
-    return rows
+    checked = set()
+    for section_id in parents:
+        ancestors = set()
+        current = section_id
+        while current is not None and current not in checked:
+            if current not in parents or current in ancestors:
+                raise ValueError("教材小节层级无效。")
+            ancestors.add(current)
+            current = parents[current]
+        checked.update(ancestors)
+    return parents
 
 
-def _outline_has_named_section(outline: object) -> bool:
-    return any(
-        row["section_id"].strip() and row["title"].strip()
-        for row in outline_summary(outline)
-    )
+def _outline_section_nodes(value: object, parent: str | None = None):
+    """Walk nested sections. Flat sections can declare their parents by ID."""
+    if isinstance(value, list):
+        for item in value:
+            yield from _outline_section_nodes(item, parent)
+    elif isinstance(value, dict):
+        if "section_id" in value:
+            yield value, parent
+            parent = value["section_id"]
+        for nested in value.values():
+            yield from _outline_section_nodes(nested, parent)
 
 
 def _resolved_notice_exists(session: Session, gap_id: str, user_uid: str) -> bool:

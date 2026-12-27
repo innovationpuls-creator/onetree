@@ -2023,9 +2023,7 @@
 					"content": {
 						"application/json": {
 							"schema": {
-								"type": "object",
-								"additionalProperties": true,
-								"title": "Outline"
+								"$ref": "#/components/schemas/TextbookOutlineUpdateRequest"
 							}
 						}
 					}
@@ -6260,6 +6258,23 @@
 				"required": ["resource_id", "section_id", "title_zh", "textbook_id"],
 				"title": "TextbookExtensionResourceRead"
 			},
+			"TextbookOutlineUpdateRequest": {
+				"properties": {
+					"outline": {
+						"additionalProperties": true,
+						"type": "object",
+						"title": "Outline"
+					},
+					"expected_revision": {
+						"type": "integer",
+						"minimum": 0.0,
+						"title": "Expected Revision"
+					}
+				},
+				"type": "object",
+				"required": ["outline", "expected_revision"],
+				"title": "TextbookOutlineUpdateRequest"
+			},
 			"TextbookRead": {
 				"properties": {
 					"textbook_id": {
@@ -6356,6 +6371,10 @@
 						"title": "Ingestion Error Message",
 						"default": ""
 					},
+					"content_revision": {
+						"type": "integer",
+						"title": "Content Revision"
+					},
 					"published_at": {
 						"anyOf": [
 							{
@@ -6394,7 +6413,7 @@
 					}
 				},
 				"type": "object",
-				"required": ["textbook_id", "source_id", "title"],
+				"required": ["textbook_id", "source_id", "title", "content_revision"],
 				"title": "TextbookRead"
 			},
 			"TextbookSectionContentCreateRequest": {
