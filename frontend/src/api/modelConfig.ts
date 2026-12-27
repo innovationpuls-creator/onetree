@@ -39,42 +39,52 @@ export const SCENES = [
 	{
 		id: "chat_profile",
 		label: "对话与画像",
+		description: "全局对话调度与学习画像采集。",
 		adminOnly: false,
 		needsVision: false,
 	},
 	{
 		id: "path_outline",
-		label: "课程路径与大纲",
+		label: "路径、大纲与小节内容",
+		description:
+			"课程草案、学习路径、课程大纲，以及小节图文、视频检索与动画生成。",
 		adminOnly: false,
 		needsVision: false,
 	},
 	{
 		id: "course_resources",
-		label: "小节图文与动画",
+		label: "文字测验与纯文字答疑",
+		description:
+			"章节测验出题、文字判分（代码、简答及无图图片题），以及不带图的 Forest AI 答疑。",
 		adminOnly: false,
 		needsVision: false,
 	},
 	{
 		id: "quiz_vision",
-		label: "测验视觉判分与答疑",
+		label: "图片题判分与带图答疑",
+		description:
+			"仅用于上传了图片的图片题判分，以及包含图片的 Forest AI 答疑。",
 		adminOnly: false,
 		needsVision: true,
 	},
 	{
 		id: "growth_report",
 		label: "成森成长报告",
+		description: "生成成森阶段的累计成长报告。",
 		adminOnly: false,
 		needsVision: false,
 	},
 	{
 		id: "kb_translate",
 		label: "教材翻译",
+		description: "知识库外文教材分块翻译。",
 		adminOnly: true,
 		needsVision: false,
 	},
 	{
 		id: "kb_search",
 		label: "公开教材搜书",
+		description: "知识库公开教材检索与候选核验。",
 		adminOnly: true,
 		needsVision: false,
 	},
