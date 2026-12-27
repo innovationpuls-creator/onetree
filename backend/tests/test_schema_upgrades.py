@@ -319,10 +319,10 @@ def test_schema_upgrades_remove_legacy_knowledge_gap_duplicates(
             text(
                 """
                 INSERT INTO "user"
-                    (uid, username, identifier, password_hash, role, is_active,
-                     school, major, class_name, created_at, updated_at)
+                    (uid, username, identifier, provider, password_hash, role,
+                     is_active, school, major, class_name, created_at, updated_at)
                 VALUES
-                    ('user-1', 'user-1', 'user-1', '', 'student', true,
+                    ('user-1', 'user-1', 'user-1', 'password', '', 'student', true,
                      '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00')
                 """
             )
@@ -563,12 +563,12 @@ def test_schema_upgrades_merge_legacy_duplicate_knowledge_gap_topics(
             text(
                 """
                 INSERT INTO "user"
-                    (uid, username, identifier, password_hash, role, is_active,
-                     school, major, class_name, created_at, updated_at)
+                    (uid, username, identifier, provider, password_hash, role,
+                     is_active, school, major, class_name, created_at, updated_at)
                 VALUES
-                    ('user-1', 'user-1', 'user-1', '', 'student', true,
+                    ('user-1', 'user-1', 'user-1', 'password', '', 'student', true,
                      '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00'),
-                    ('user-2', 'user-2', 'user-2', '', 'student', true,
+                    ('user-2', 'user-2', 'user-2', 'password', '', 'student', true,
                      '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00')
                 """
             )
