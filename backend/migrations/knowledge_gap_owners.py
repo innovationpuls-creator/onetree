@@ -18,6 +18,8 @@ def ensure_knowledge_gap_owner_fks(
     connection: Connection, inspector: Inspector | None = None
 ) -> bool:
     inspector = inspector or inspect(connection)
+    if not inspector.has_table("user"):
+        return False
     missing = [
         table
         for table, (name, _) in OWNER_FKS.items()

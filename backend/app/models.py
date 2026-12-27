@@ -7,9 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     Computed,
-    ForeignKey,
     Index,
-    String,
     Text,
     UniqueConstraint,
     text,
@@ -474,14 +472,7 @@ class KnowledgeGapFollow(SQLModel, table=True):
 
     follow_id: str = Field(primary_key=True, max_length=64)
     gap_id: str = Field(index=True, max_length=64)
-    user_uid: str = Field(
-        sa_column=Column(
-            String(64),
-            ForeignKey("user.uid", name="fk_knowledgegapfollow_user_uid"),
-            nullable=False,
-            index=True,
-        )
-    )
+    user_uid: str = Field(index=True, max_length=64)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -505,18 +496,7 @@ class KnowledgeGapNotice(SQLModel, table=True):
 
     notice_id: str = Field(primary_key=True, max_length=64)
     gap_id: str = Field(index=True, max_length=64)
-    user_uid: str = Field(
-        sa_column=Column(
-            String(64),
-            ForeignKey(
-                "user.uid",
-                name="fk_knowledgegapnotice_user_uid",
-                ondelete="CASCADE",
-            ),
-            nullable=False,
-            index=True,
-        )
-    )
+    user_uid: str = Field(index=True, max_length=64)
     notice_type: str = Field(
         default="knowledge_gap_resolved", index=True, max_length=64
     )
