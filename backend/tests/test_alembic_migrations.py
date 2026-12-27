@@ -5,12 +5,57 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
 from app.core.config import load_settings
 from app.main import create_app
 from app.models import User
+from tests.personal_model_fixtures import personal_model_rows
 from tests.postgres import postgresql_test_url
+
+_MODEL_CONFIG_TABLES = (
+    "user_model_provider",
+    "user_custom_model",
+    "user_model_preferences",
+    "user_model_usage_log",
+)
+
+
+def _assert_model_config_owner_delete_action(engine: Engine, action: str) -> None:
+    inspector = inspect(engine)
+    for table in _MODEL_CONFIG_TABLES:
+        (fk,) = inspector.get_foreign_keys(table)
+        assert fk["constrained_columns"] == ["user_uid"]
+        assert fk["referred_table"] == "user"
+        assert fk["referred_columns"] == ["uid"]
+        assert fk["options"].get("ondelete", "NO ACTION") == action
+
+
+def _seed_legacy_model_config(engine: Engine) -> None:
+    with engine.begin() as connection:
+        for table in _MODEL_CONFIG_TABLES:
+            connection.execute(
+                text(
+                    f"ALTER TABLE {table} DROP CONSTRAINT {table}_user_uid_fkey, "
+                    f"ADD CONSTRAINT legacy_{table}_owner "
+                    'FOREIGN KEY (user_uid) REFERENCES "user" (uid)'
+                )
+            )
+    with Session(engine) as session:
+        session.add(User(uid="existing", username="existing", identifier="existing"))
+        session.flush()
+        session.add_all(personal_model_rows("existing"))
+        session.commit()
+    _assert_model_config_owner_delete_action(engine, "NO ACTION")
+
+
+def _model_config_snapshot(engine: Engine):
+    with engine.connect() as connection:
+        return [
+            connection.execute(text(f"SELECT * FROM {table}")).one()
+            for table in _MODEL_CONFIG_TABLES
+        ]
 
 
 def _production_settings(database_url: str):
@@ -42,7 +87,7 @@ def test_empty_schema_upgrades_to_alembic_head(tmp_path: Path) -> None:
     assert table_names == set(SQLModel.metadata.tables) | {"alembic_version"}
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0012_textbook_content_revision"
+        assert revision.scalar_one() == "0014_model_config_owner_cascade"
         column = connection.execute(
             text(
                 "SELECT is_nullable, column_default "
@@ -75,7 +120,7 @@ def test_alembic_prefers_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0012_textbook_content_revision"
+        assert revision.scalar_one() == "0014_model_config_owner_cascade"
 
 
 def test_programmatic_alembic_config_precedes_database_url_environment(
@@ -97,7 +142,7 @@ def test_programmatic_alembic_config_precedes_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0012_textbook_content_revision"
+        assert revision.scalar_one() == "0014_model_config_owner_cascade"
 
 
 def test_ingestion_job_lease_migration_preserves_existing_job(
@@ -524,3 +569,54 @@ def test_section_index_migration_keeps_textbook_rows(tmp_path: Path) -> None:
     assert rows() == before
     command.downgrade(config, "0009_kb_job_triggered_by")
     assert rows() == before
+
+
+def test_model_config_owner_migration_preserves_existing_rows(tmp_path: Path) -> None:
+    from alembic import command
+
+    from app.migration_state import _alembic_config
+
+    engine = create_engine(postgresql_test_url(tmp_path, "alembic-model-config"))
+    config = _alembic_config(engine)
+    previous_revision = "0013_textbook_upload_cleanup"
+    command.upgrade(config, previous_revision)
+    _seed_legacy_model_config(engine)
+    before = _model_config_snapshot(engine)
+
+    command.upgrade(config, "head")
+    _assert_model_config_owner_delete_action(engine, "CASCADE")
+    assert _model_config_snapshot(engine) == before
+
+    command.downgrade(config, previous_revision)
+    _assert_model_config_owner_delete_action(engine, "NO ACTION")
+    assert _model_config_snapshot(engine) == before
+
+    command.upgrade(config, "head")
+    with engine.begin() as connection:
+        connection.execute(
+            text('DELETE FROM "user" WHERE uid = :uid'), {"uid": "existing"}
+        )
+        for table in _MODEL_CONFIG_TABLES:
+            assert connection.execute(text(f"SELECT * FROM {table}")).first() is None
+
+
+@pytest.mark.parametrize("bootstrap", ["development", "stamp"])
+def test_unversioned_schema_repairs_model_config_owner_foreign_keys(
+    tmp_path: Path, bootstrap: str
+) -> None:
+    from app.database import init_db
+    from app.migration_state import assert_schema_at_head, migrate_to_head
+
+    engine = create_engine(postgresql_test_url(tmp_path, "unversioned-model-config"))
+    SQLModel.metadata.create_all(engine)
+    _seed_legacy_model_config(engine)
+    before = _model_config_snapshot(engine)
+
+    if bootstrap == "development":
+        init_db(engine, seed_users=False)
+    else:
+        migrate_to_head(engine)
+        assert_schema_at_head(engine)
+
+    _assert_model_config_owner_delete_action(engine, "CASCADE")
+    assert _model_config_snapshot(engine) == before

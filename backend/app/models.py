@@ -566,7 +566,7 @@ class UserModelProvider(SQLModel, table=True):
     )
 
     id: str = Field(primary_key=True, max_length=32)
-    user_uid: str = Field(foreign_key="user.uid", index=True)
+    user_uid: str = Field(foreign_key="user.uid", ondelete="CASCADE", index=True)
     provider_id: str = Field(max_length=64)
     display_name: str = Field(default="", max_length=128)
     is_builtin: bool = Field(default=True)
@@ -593,7 +593,7 @@ class UserCustomModel(SQLModel, table=True):
     )
 
     id: str = Field(primary_key=True, max_length=32)
-    user_uid: str = Field(foreign_key="user.uid", index=True)
+    user_uid: str = Field(foreign_key="user.uid", ondelete="CASCADE", index=True)
     provider_id: str = Field(max_length=64)
     model_id: str = Field(max_length=128)
     display_name: str = Field(default="", max_length=128)
@@ -619,7 +619,7 @@ class UserModelPreferences(SQLModel, table=True):
         ),
     )
 
-    user_uid: str = Field(foreign_key="user.uid", primary_key=True)
+    user_uid: str = Field(foreign_key="user.uid", ondelete="CASCADE", primary_key=True)
     config_mode: str = Field(default="simple", max_length=16)
     default_model_ref: dict | None = Field(
         default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True)
@@ -643,7 +643,7 @@ class UserModelUsageLog(SQLModel, table=True):
     )
 
     usage_id: str = Field(primary_key=True, max_length=32)
-    user_uid: str = Field(foreign_key="user.uid")
+    user_uid: str = Field(foreign_key="user.uid", ondelete="CASCADE")
     request_id: str | None = Field(default=None, max_length=128)
     scene: str = Field(max_length=64)
     provider_id: str = Field(max_length=64)
