@@ -71,7 +71,7 @@ export interface ForestQuizSession {
 	progress: ForestChapterProgress;
 	/** 通过判定为 score > passing_score。 */
 	passing_score: number;
-	written_answer_max_utf16_units?: number;
+	written_answer_max_utf16_units: number;
 	/** 本章已通过时的下一步，和提交结果同一算法。 */
 	next_unlocked_chapter_id: string | null;
 	next_course_id: string | null;

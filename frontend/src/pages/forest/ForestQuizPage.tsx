@@ -19,12 +19,11 @@ import { useMotionTier } from "../../lib/motion";
 import { DraftNavigationGuard } from "../../lib/quizDraft/DraftNavigationGuard";
 import type { PendingSubmission, QuizDraft } from "../../lib/quizDraft/store";
 import { useQuizDraft } from "../../lib/quizDraft/useQuizDraft";
-import {
-	DEFAULT_WRITTEN_ANSWER_LIMIT,
-	type ForestAttempt,
-	type ForestQuiz,
-	type ForestQuizSession,
-	type ForestSubmitStreamDonePayload,
+import type {
+	ForestAttempt,
+	ForestQuiz,
+	ForestQuizSession,
+	ForestSubmitStreamDonePayload,
 } from "../../types/forest";
 import { ForestTutorEntry } from "./ForestAiEntry";
 import { ForestQuestionPanel } from "./ForestAnswerPane";
@@ -128,8 +127,9 @@ export function ForestQuizPage() {
 		() => new Set(Object.keys(draftAnswers)),
 		[draftAnswers],
 	);
+	// 会话未加载时还没有题目可判；缺省上限只在 api/forest.ts 里给。
 	const writtenAnswerLimit =
-		session?.written_answer_max_utf16_units ?? DEFAULT_WRITTEN_ANSWER_LIMIT;
+		session?.written_answer_max_utf16_units ?? Number.POSITIVE_INFINITY;
 	const oversizedQuestionIndex =
 		quiz?.questions.findIndex((question) =>
 			exceedsWrittenAnswerLimit(
@@ -746,7 +746,8 @@ export function ForestQuizPage() {
 					selectedQuestion={selectedQuestion}
 					selectedAnswer={selectedAnswer}
 					writtenAnswerLimit={writtenAnswerLimit}
-					oversizedQuestionIndex={oversizedQuestionIndex}
+					// 待确认提交锁住了作答框，这时不提示缩短；重试被拒后解锁。
+					oversizedQuestionIndex={draft.pending ? -1 : oversizedQuestionIndex}
 					promptRef={retakeFocus.questionHeading}
 					answeredIds={answeredIds}
 					canSubmit={canSubmit && draft.ready && !draft.conflict}

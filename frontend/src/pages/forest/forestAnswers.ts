@@ -40,8 +40,14 @@ export function exceedsWrittenAnswerLimit(
 	);
 }
 
-export function writtenAnswerLengthHint(value: string, limit: number): string {
-	return `${value.length} / ${limit} 字符`;
+/** 接近上限（90% 起）才给计数：短答案下的“4 / 8000 字符”容易被当成字数要求。 */
+export function writtenAnswerLengthHint(
+	value: string,
+	limit: number,
+): string | undefined {
+	return value.length >= limit * 0.9
+		? `${value.length} / ${limit} 字符`
+		: undefined;
 }
 
 export function toAnswerRecord(

@@ -25,6 +25,7 @@ export function ForestCodeAnswer({
 	const id = useId();
 	const value = typeof selectedAnswer === "string" ? selectedAnswer : "";
 	const exceedsLimit = value.length > limit;
+	const lengthHint = writtenAnswerLengthHint(value, limit);
 	const lengthId = `${id}-length`;
 	const lines = Math.max(value.split("\n").length, 1);
 	// 多留一行：出现横向滚动条时最后一行也不会被挤出可视区（行号槽不跟随纵向滚动）。
@@ -45,7 +46,7 @@ export function ForestCodeAnswer({
 					id={id}
 					className="forest-answer-box forest-code-input"
 					value={value}
-					aria-describedby={lengthId}
+					aria-describedby={lengthHint ? lengthId : undefined}
 					aria-invalid={exceedsLimit || undefined}
 					rows={rows}
 					wrap="off"
@@ -58,13 +59,15 @@ export function ForestCodeAnswer({
 					placeholder={question.starter_code}
 				/>
 			</div>
-			<p
-				id={lengthId}
-				className={exceedsLimit ? "forest-inline-error" : "stage-note"}
-			>
-				{writtenAnswerLengthHint(value, limit)}
-				{exceedsLimit && "。答案超长，请缩短后提交。"}
-			</p>
+			{lengthHint && (
+				<p
+					id={lengthId}
+					className={exceedsLimit ? "forest-inline-error" : "stage-note"}
+				>
+					{lengthHint}
+					{exceedsLimit && "。答案超长，请缩短后提交。"}
+				</p>
+			)}
 		</div>
 	);
 }

@@ -132,6 +132,7 @@ function forestSession(
 		},
 		next_unlocked_chapter_id: null,
 		next_course_id: null,
+		written_answer_max_utf16_units: 8000,
 		...overrides,
 	};
 }
@@ -729,6 +730,26 @@ async function fillTwoQuestionQuiz(answerText = "原始简答") {
 }
 
 describe("ForestQuizPage submission rejection and draft recovery", () => {
+	it("blocks an over-limit written answer, keeps the text, and allows exactly the limit", async () => {
+		const quiz = twoQuestionQuiz("quiz_answer_limit");
+		fetchForestQuizSessionMock.mockResolvedValue(
+			forestSession({ quiz, written_answer_max_utf16_units: 10 }),
+		);
+		renderForest();
+		const { field, submitButton } = await fillTwoQuestionQuiz("短答案");
+
+		// 每个表情占两个 UTF-16 单元：5 个表情正好到上限。
+		const atLimit = "😀".repeat(5);
+		const overLimit = `${atLimit}。`;
+		fireEvent.change(field, { target: { value: overLimit } });
+		await waitFor(() => expect(isDisabled(submitButton)).toBe(true));
+		expect(field.value).toBe(overLimit);
+		expect(screen.getByText("请缩短第 2 题答案")).toBeTruthy();
+
+		fireEvent.change(field, { target: { value: atLimit } });
+		await waitFor(() => expect(isDisabled(submitButton)).toBe(false));
+	}, 15_000);
+
 	it.each([
 		{
 			name: "428 MODEL_NOT_CONFIGURED",
