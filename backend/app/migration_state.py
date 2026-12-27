@@ -12,6 +12,7 @@ from sqlalchemy.engine.reflection import Inspector
 from sqlmodel import SQLModel
 
 import app.models  # noqa: F401  # Register all SQLModel tables before inspection.
+from migrations.knowledge_gap_owners import ensure_knowledge_gap_owner_fks
 from migrations.model_config_owner_fks import set_model_config_owner_delete_action
 
 SchemaState = Literal[
@@ -81,6 +82,7 @@ def migrate_to_head(engine: Engine) -> None:
         # The structural check matches FK columns but ignores their delete actions.
         with engine.begin() as connection:
             set_model_config_owner_delete_action(connection, "CASCADE")
+            ensure_knowledge_gap_owner_fks(connection)
         command.stamp(config, "head")
         return
     command.upgrade(config, "head")

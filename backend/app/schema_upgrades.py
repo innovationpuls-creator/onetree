@@ -24,9 +24,11 @@ from app.models import (
     Textbook,
     TextbookExtensionResource,
     TextbookSectionContent,
+    User,
     UserYearLearningPath,
     WorkerHeartbeat,
 )
+from migrations.knowledge_gap_owners import ensure_knowledge_gap_owner_fks
 from migrations.model_config_owner_fks import set_model_config_owner_delete_action
 
 _KNOWLEDGE_BASE_TABLE_MODELS = (
@@ -83,6 +85,7 @@ def run_schema_upgrades(engine: Engine) -> None:
             _drop_removed_agent_conversation_table(connection, inspector)
             _drop_removed_textbook_embedding_column(connection, inspector)
             set_model_config_owner_delete_action(connection, "CASCADE")
+            ensure_knowledge_gap_owner_fks(connection, inspector)
         finally:
             event.remove(connection, "after_cursor_execute", invalidate_after_ddl)
 
@@ -109,6 +112,9 @@ def migrate_removed_learning_path_table(engine: Engine) -> None:
 
 
 def _create_knowledge_base_tables(connection: Any, table_names: set[str]) -> None:
+    if "user" not in table_names:
+        User.__table__.create(bind=connection, checkfirst=False)
+        table_names.add("user")
     for model in _KNOWLEDGE_BASE_TABLE_MODELS:
         if model.__table__.name not in table_names:
             model.__table__.create(bind=connection, checkfirst=False)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+from collections import Counter
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from fastapi import HTTPException, status
 from psycopg2.errors import ForeignKeyViolation
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
+from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -21,6 +23,9 @@ from app.models import (
     ConversationSession,
     CourseResourceQuality,
     CultivationProgram,
+    KnowledgeGap,
+    KnowledgeGapFollow,
+    KnowledgeGapNotice,
     User,
     UserCourseKnowledgeOutline,
     UserProfile,
@@ -88,7 +93,9 @@ def update_account(
     payload: AdminAccountUpdateRequest,
     current_user: User | None = None,
 ) -> UserRead:
-    user = session.get(User, uid)
+    user = session.exec(
+        select(User).where(User.uid == uid).with_for_update()
+    ).one_or_none()
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -141,7 +148,10 @@ def delete_account(
 def batch_accounts(
     session: Session, payload: AdminAccountBatchRequest, current_user: User
 ) -> list[UserRead]:
-    users = session.exec(select(User).where(User.uid.in_(payload.uids))).all()
+    user_query = select(User).where(User.uid.in_(payload.uids))
+    if payload.action == "delete":
+        user_query = user_query.order_by(User.uid).with_for_update()
+    users = session.exec(user_query).all()
     found_uids = {user.uid for user in users}
     missing_uids = [uid for uid in payload.uids if uid not in found_uids]
     if missing_uids:
@@ -445,6 +455,18 @@ def delete_user_learning_data(session: Session, uid: str) -> None:
         rows = session.exec(select(model).where(model.user_uid == uid)).all()
         for row in rows:
             session.delete(row)
+    removed_follows = session.exec(
+        delete(KnowledgeGapFollow)
+        .where(KnowledgeGapFollow.user_uid == uid)
+        .returning(KnowledgeGapFollow.gap_id)
+    ).scalars()
+    for gap_id, count in sorted(Counter(removed_follows).items()):
+        session.exec(
+            update(KnowledgeGap)
+            .where(KnowledgeGap.gap_id == gap_id)
+            .values(follow_count=KnowledgeGap.follow_count - count)
+        )
+    session.exec(delete(KnowledgeGapNotice).where(KnowledgeGapNotice.user_uid == uid))
 
 
 def _ensure_not_self_lockout(

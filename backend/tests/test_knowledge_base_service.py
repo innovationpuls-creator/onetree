@@ -20,6 +20,7 @@ from app.models import (
     Textbook,
     TextbookExtensionResource,
     TextbookSectionContent,
+    User,
 )
 from app.schema_upgrades import run_schema_upgrades
 from app.schemas import (
@@ -713,6 +714,8 @@ def test_notice_action_payload_persists_when_documented_shape_is_used(
 
     payload = _valid_notice_action_payload()
     with Session(engine) as session:
+        session.add(User(uid="user-1", username="User 1", identifier="user-1"))
+        session.commit()
         session.add(
             KnowledgeGapNotice(
                 notice_id="notice-valid-action-payload",
@@ -809,6 +812,18 @@ def test_schema_upgrades_replaces_loose_notice_action_payload_check(
                     AND ((action_payload ->> 'learning_topic') IS NOT NULL)
                     AND ((action_payload ->> 'textbook_id') IS NOT NULL)
                 ) NOT VALID
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO "user"
+                    (uid, username, identifier, provider, role, is_active,
+                     school, major, class_name, created_at, updated_at)
+                VALUES
+                    ('user-1', 'User 1', 'user-1', 'password', 'student', true,
+                     '', '', '', '2026-06-01 00:00:00', '2026-06-01 00:00:00')
                 """
             )
         )
@@ -2042,6 +2057,13 @@ def test_gap_follow_and_resolved_notices_are_idempotent(tmp_path: Path) -> None:
             "需要补齐向量空间",
         ]
 
+        session.add_all(
+            [
+                User(uid="user-1", username="User 1", identifier="user-1"),
+                User(uid="user-2", username="User 2", identifier="user-2"),
+            ]
+        )
+        session.commit()
         first_follow = follow_knowledge_gap(session, gap.gap_id, "user-1")
         repeated_follow = follow_knowledge_gap(session, gap.gap_id, "user-1")
         follow_knowledge_gap(session, gap.gap_id, "user-2")
@@ -2099,6 +2121,10 @@ def test_gap_follow_and_notice_duplicates_are_rejected(tmp_path: Path) -> None:
     SQLModel.metadata.create_all(engine)
 
     with Session(engine) as session:
+        session.add(
+            User(uid="user-unique", username="User Unique", identifier="user-unique")
+        )
+        session.commit()
         gap = create_or_update_knowledge_gap(session, "线性代数")
         session.add(
             KnowledgeGapFollow(

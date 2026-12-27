@@ -87,7 +87,7 @@ def test_empty_schema_upgrades_to_alembic_head(tmp_path: Path) -> None:
     assert table_names == set(SQLModel.metadata.tables) | {"alembic_version"}
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0014_model_config_owner_cascade"
+        assert revision.scalar_one() == "0015_knowledge_gap_owners"
         column = connection.execute(
             text(
                 "SELECT is_nullable, column_default "
@@ -120,7 +120,7 @@ def test_alembic_prefers_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0014_model_config_owner_cascade"
+        assert revision.scalar_one() == "0015_knowledge_gap_owners"
 
 
 def test_programmatic_alembic_config_precedes_database_url_environment(
@@ -142,7 +142,7 @@ def test_programmatic_alembic_config_precedes_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0014_model_config_owner_cascade"
+        assert revision.scalar_one() == "0015_knowledge_gap_owners"
 
 
 def test_ingestion_job_lease_migration_preserves_existing_job(

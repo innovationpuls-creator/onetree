@@ -13,6 +13,9 @@ from app.models import (
     ChapterQuizAttempt,
     CourseResourceQuality,
     CultivationProgram,
+    KnowledgeGap,
+    KnowledgeGapFollow,
+    KnowledgeGapNotice,
     User,
     UserCourseKnowledgeOutline,
     UserYearLearningPath,
@@ -1390,6 +1393,56 @@ def test_admin_delete_cascades_personal_model_data(
             assert [record.user_uid for record in session.exec(select(type(row)))] == [
                 "keep"
             ]
+
+
+def test_admin_delete_cleans_knowledge_gap_follow_and_notice(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        _seed_accounts(session, "to-delete", "keep")
+        session.add(
+            KnowledgeGap(
+                gap_id="gap-1",
+                normalized_topic="topic",
+                follow_count=2,
+            )
+        )
+        session.add_all(
+            [
+                KnowledgeGapFollow(
+                    follow_id="follow-delete", gap_id="gap-1", user_uid="to-delete"
+                ),
+                KnowledgeGapFollow(
+                    follow_id="follow-keep", gap_id="gap-1", user_uid="keep"
+                ),
+                KnowledgeGapNotice(
+                    notice_id="notice-delete",
+                    gap_id="gap-1",
+                    user_uid="to-delete",
+                    title="Knowledge gap resolved",
+                    action_payload={
+                        "action": "regenerate_learning_path_intake",
+                        "learning_topic": "topic",
+                        "textbook_id": "book",
+                    },
+                ),
+            ]
+        )
+        session.commit()
+
+    response = client.delete(
+        "/api/admin/accounts/to-delete", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.status_code == 204
+    with Session(engine) as session:
+        assert session.get(KnowledgeGap, "gap-1").follow_count == 1
+        assert session.get(KnowledgeGapFollow, "follow-delete") is None
+        assert session.get(KnowledgeGapFollow, "follow-keep") is not None
+        assert session.get(KnowledgeGapNotice, "notice-delete") is None
 
 
 def test_admin_batch_deletes_accounts_with_and_without_model_data(
