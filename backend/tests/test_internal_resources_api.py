@@ -480,6 +480,11 @@ def test_section_resources_merge_per_section_and_compose(outlined, ctx) -> None:
         client, course_id, second, "compose", lease_id=resumed_lease
     ).raise_for_status()
     _finish(client, course_id, resumed_lease).raise_for_status()
+    checkpoints = _outline_snapshot(ctx[1], course_id)["section_resource_checkpoints"]
+    assert checkpoints[first]["video"]["status"] == "completed"
+    assert checkpoints[first]["video"]["quality_result"] == {}
+    for phase in ("markdown", "animation", "compose"):
+        assert checkpoints[first][phase]["quality_result"]["passed"] is True
     detail = client.post(
         f"{BASE}/courses/{course_id}/chapters/1/generation-prepare",
         headers=INTERNAL,
@@ -573,6 +578,75 @@ def test_video_found_is_saved_as_available_and_composed(outlined, monkeypatch) -
     ).json()["value"]
     _save_leased(client, course_id, sid, "animation", anim).raise_for_status()
     assert _save_leased(client, course_id, sid, "compose").status_code == 200
+
+
+def test_missing_markdown_and_empty_media_do_not_record_a_quality_pass(
+    outlined,
+    ctx,  # noqa: F811
+) -> None:
+    client, course_id, leaves = outlined
+    sid = leaves[0]
+    lease = _prepare(client, course_id).json()["lease_id"]
+    for value in (None, {}, {"markdown": "  "}):
+        res = _save(client, course_id, sid, "markdown", value, lease_id=lease)
+        assert res.status_code == 422, res.text
+    assert "section_resource_checkpoints" not in _outline_snapshot(ctx[1], course_id)
+    assert _save(client, course_id, sid, "compose", lease_id=lease).status_code == 422
+
+    for phase, value in (
+        ("animation", {"animations": []}),
+        ("animation", {"animations": [{"brief_id": "anim_1", "html": ""}]}),
+        ("video", {"status": "available", "videos": []}),
+        ("video", {"status": "available", "videos": [{"brief_id": "video_1"}]}),
+    ):
+        _save(client, course_id, sid, phase, value, lease_id=lease).raise_for_status()
+        checkpoint = _outline_snapshot(ctx[1], course_id)[
+            "section_resource_checkpoints"
+        ][sid][phase]
+        assert checkpoint["quality_result"] == {}
+
+
+@pytest.mark.parametrize("phase", ["markdown", "video", "animation", "compose"])
+def test_failed_phase_serializes_a_failed_quality_result(
+    outlined,
+    ctx,  # noqa: F811
+    phase,
+) -> None:
+    client, course_id, leaves = outlined
+    sid = leaves[0]
+    lease = _prepare(client, course_id).json()["lease_id"]
+    reason = "资源生成没有结果。"
+    _save(
+        client, course_id, sid, phase, failure=reason, lease_id=lease
+    ).raise_for_status()
+    checkpoint = _outline_snapshot(ctx[1], course_id)["section_resource_checkpoints"][
+        sid
+    ][phase]
+    assert checkpoint["status"] == "failed"
+    assert checkpoint["output_refs"] == {}
+    assert checkpoint["failure_reason"] == reason
+    assert checkpoint["quality_result"] == {
+        "passed": False,
+        "reason": reason,
+        "severity": "recoverable",
+        "checks": [],
+    }
+
+    if phase == "markdown":
+        doc = client.post(
+            _section_url(course_id, sid, "markdown/validate"),
+            headers=INTERNAL,
+            json={"raw_output": GOOD_MARKDOWN},
+        ).json()["value"]
+        _save(
+            client, course_id, sid, "markdown", doc, lease_id=lease
+        ).raise_for_status()
+        checkpoint = _outline_snapshot(ctx[1], course_id)[
+            "section_resource_checkpoints"
+        ][sid]["markdown"]
+        assert checkpoint["status"] == "completed"
+        assert "failure_reason" not in checkpoint
+        assert checkpoint["quality_result"]["passed"] is True
 
 
 def test_unpublished_source_textbook_blocks_generation(outlined, ctx) -> None:  # noqa: F811

@@ -27,7 +27,7 @@ from app.orchestration.agents.course_resources.markdown_prompts import (
     markdown_system_prompt,
 )
 from app.orchestration.agents.prompts import SECTION_HTML_ANIMATION_AGENT_SYSTEM_PROMPT
-from app.orchestration.contracts import quality_passed
+from app.orchestration.contracts import QualityResult, quality_passed
 from app.orchestration.recovery import (
     finish_section_regeneration,
     regenerating_section_ids,
@@ -613,10 +613,11 @@ def _publish_section(outline: dict, section_id: str) -> None:
         phase: (working.get(key) or {}).get(section_id)
         for phase, key in _STORE_KEYS.items()
     }
-    if not isinstance(parts["markdown"], dict):
+    markdown = parts["markdown"]
+    if not isinstance(markdown, dict) or not _has_markdown(markdown):
         raise ResourceRequestError("小节正文尚未生成，无法拼装。")
     value = compose_mod._compose_section_content(
-        parts["markdown"], parts["video"] or {}, parts["animation"] or {}
+        markdown, parts["video"] or {}, parts["animation"] or {}
     )
     for key in _STORE_KEYS.values():
         if key in working:
@@ -626,6 +627,38 @@ def _publish_section(outline: dict, section_id: str) -> None:
     errors = outline.get("section_resource_errors")
     if isinstance(errors, dict):
         errors.pop(section_id, None)
+
+
+def _has_markdown(value: dict) -> bool:
+    text = value.get("markdown")
+    return isinstance(text, str) and bool(_clean(text))
+
+
+def _complete_section_phase(
+    outline: dict,
+    section_id: str,
+    phase: str,
+    value: dict | None,
+) -> QualityResult | None:
+    if phase == "compose":
+        _publish_section(outline, section_id)
+        return quality_passed()
+    if not value:
+        raise ResourceRequestError("缺少阶段结果。")
+    if phase == "markdown" and not _has_markdown(value):
+        raise ResourceRequestError("缺少小节正文。")
+    _store_phase(outline, section_id, phase, value)
+    if phase == "video" and (
+        value.get("status") != "available"
+        or not any(
+            _clean(video.get("url"))
+            for video in compose_mod._video_by_brief_id(value).values()
+        )
+    ):
+        return None
+    if phase == "animation" and not compose_mod._animation_by_brief_id(value):
+        return None
+    return quality_passed()
 
 
 def save_section_phase(
@@ -668,15 +701,12 @@ def save_section_phase(
             != chapter_root_id
         ):
             raise ResourceRequestError("指定小节不属于该章节。")
+        failure = failure.strip()
         failed = bool(failure)
-        if not failed:
-            if phase == "compose":
-                _publish_section(outline, section_id)
-            elif isinstance(value, dict):
-                _store_phase(outline, section_id, phase, value)
-            else:
-                raise ResourceRequestError("缺少阶段结果。")
-        else:
+        if failed:
+            quality = QualityResult(
+                passed=False, severity="recoverable", reason=failure
+            )
             outline.setdefault("section_resource_errors", {})[section_id] = {
                 "section_id": section_id,
                 "phase": phase,
@@ -684,6 +714,8 @@ def save_section_phase(
                 "retryable": True,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
+        else:
+            quality = _complete_section_phase(outline, section_id, phase, value)
         refs = (
             {}
             if failed
@@ -695,7 +727,7 @@ def save_section_phase(
             phase=phase,
             status="failed" if failed else "completed",
             output_refs=refs,
-            quality_result=quality_passed().to_dict(),
+            quality_result=quality.to_dict() if quality is not None else None,
             failure_reason=failure,
         )
         upsert_user_course_knowledge_outline(session, user_uid, outline, commit=False)
