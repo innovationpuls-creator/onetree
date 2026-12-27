@@ -1,3 +1,4 @@
+import csv
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from app.models import (
     UserCourseKnowledgeOutline,
     UserYearLearningPath,
 )
+from app.schemas import LoginRequest
 from app.services.forest_service import generate_or_read_quiz
 from tests.postgres import postgresql_test_url
 
@@ -1072,3 +1074,279 @@ def test_admin_import_savepoint_rolls_back_db_error_row_only(
         ).first()
         assert after_fail is not None
         assert after_fail.username == "后续成功"
+
+
+CSV_HEADER = "username,identifier,password,role,is_active,school,major,class_name\n"
+
+
+def test_admin_import_creates_only_accounts_that_pass_login_validation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    valid = {
+        "import-valid@example.com": "valid-password-123",
+        "18771701100": "123456",
+    }
+    rejected = [
+        ("用户", "not-an-account", "abc", "学校", "有效的邮箱或手机号"),
+        ("用户", "short@example.com", "abc", "学校", "password 至少 6 个字符"),
+        ("长" * 65, "name@example.com", "123456", "学校", "username 最多 64 个字符"),
+        ("用户", "a" * 128 + "@a.cn", "123456", "学校", "identifier 最多 128 个字符"),
+        ("用户", "school@example.com", "123456", "校" * 129, "school 最多 128 个字符"),
+        ("用户", "bytes@example.com", "密" * 25, "学校", PASSWORD_BYTE_LIMIT_MESSAGE),
+    ]
+    csv_text = CSV_HEADER
+    for username, identifier, password, school, _ in rejected:
+        csv_text += (
+            f"{username},{identifier},{password},student,true,{school},专业,一班\n"
+        )
+    for identifier, password in valid.items():
+        csv_text += f"用户,{identifier},{password},student,true,学校,专业,一班\n"
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        seeded = set(session.exec(select(User.identifier)).all())
+
+    body = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    ).json()
+
+    assert (body["created"], body["updated"], body["failed"]) == (2, 0, len(rejected))
+    for failure, (*_, reason) in zip(body["failures"], rejected, strict=True):
+        assert reason in failure["reason"]
+
+    with Session(engine) as session:
+        created = set(session.exec(select(User.identifier)).all()) - seeded
+    assert created == set(valid)
+    for identifier in created:
+        LoginRequest(account=identifier, password=valid[identifier])
+        login_token(client, identifier, valid[identifier])
+
+
+def test_admin_import_blank_password_keeps_stored_hash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "旧姓名",
+            "identifier": "keep-hash@example.com",
+            "password": "old-password-123",
+            "role": "student",
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    ).json()
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        password_hash = session.get(User, created["uid"]).password_hash
+
+    body = client.post(
+        "/api/admin/accounts/import",
+        headers=headers,
+        json={
+            "csv_text": CSV_HEADER
+            + "新姓名,keep-hash@example.com,,student,true,学校,专业,一班\n"
+        },
+    ).json()
+
+    assert (body["created"], body["updated"], body["failed"]) == (0, 1, 0)
+    with Session(engine) as session:
+        after = session.get(User, created["uid"])
+        assert after.username == "新姓名"
+        assert after.password_hash == password_hash
+    login_token(client, "keep-hash@example.com", "old-password-123")
+
+
+def test_admin_import_bad_rows_change_nothing_and_good_rows_commit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "原姓名",
+            "identifier": "untouched@example.com",
+            "password": "old-password-123",
+            "role": "student",
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    )
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        before = [user.model_dump() for user in session.exec(select(User)).all()]
+
+    csv_text = CSV_HEADER + (
+        "改名,untouched@example.com,abc,admin,false,新学校,新专业,二班\n"
+        "管理员,13297540721,,student,true,学校,专业,一班\n"
+        "用户,not-an-account,abc,student,true,学校,专业,一班\n"
+        "好账号,commit-good@example.com,valid-password-123,student,true,学校,专业,一班\n"
+    )
+    response = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["created"], body["updated"], body["failed"]) == (1, 0, 3)
+    assert [failure["row"] for failure in body["failures"]] == [2, 3, 4]
+    assert body["failures"][1]["reason"] == "不能移除当前登录管理员权限"
+    with Session(engine) as session:
+        after = {user.uid: user for user in session.exec(select(User)).all()}
+    assert len(after) == len(before) + 1
+    for snapshot in before:
+        current = after[snapshot["uid"]].model_dump()
+        current.pop("last_login_at")
+        snapshot.pop("last_login_at")
+        assert current == snapshot
+
+
+def test_admin_import_rejects_unparseable_file_without_server_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    accounts_before = client.get("/api/admin/accounts", headers=headers).json()
+    csv_text = CSV_HEADER + (
+        "好账号,unparsed@example.com,valid-password-123,student,true,学校,专业,一班\n"
+        + "长" * (csv.field_size_limit() + 1)
+        + ",long@example.com,valid-password-123,student,true,学校,专业,一班\n"
+    )
+
+    response = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["created"], body["updated"], body["failed"]) == (0, 0, 1)
+    assert body["failures"][0]["row"] == 3
+    assert "CSV 解析失败" in body["failures"][0]["reason"]
+    accounts_after = client.get("/api/admin/accounts", headers=headers).json()
+    assert accounts_after == accounts_before
+
+
+def test_admin_import_rejects_unclosed_quote_without_echoing_rows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    accounts_before = client.get("/api/admin/accounts", headers=headers).json()
+    csv_text = CSV_HEADER + (
+        'a,q1@example.com,123456,student,true,s,m,"c1\n'
+        "b,q2@example.com,secretpw,student,true,s,m,c\n"
+    )
+
+    response = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["created"], body["updated"], body["failed"]) == (0, 0, 1)
+    assert "CSV 解析失败" in body["failures"][0]["reason"]
+    assert body["failures"][0]["identifier"] is None
+    assert "secretpw" not in response.text
+    assert "example.com" not in response.text
+    accounts_after = client.get("/api/admin/accounts", headers=headers).json()
+    assert accounts_after == accounts_before
+
+
+def test_admin_import_accepts_quoted_newlines_and_escaped_quotes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    csv_text = CSV_HEADER + (
+        '"张""三""",quoted@example.com,valid-password-123,student,true,'
+        '"南山\n大学",专业,一班\n'
+    )
+
+    body = client.post(
+        "/api/admin/accounts/import",
+        headers=headers,
+        json={"csv_text": csv_text.replace("\n", "\r\n")},
+    ).json()
+
+    assert (body["created"], body["updated"], body["failed"]) == (1, 0, 0)
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        account = session.exec(
+            select(User).where(User.identifier == "quoted@example.com")
+        ).one()
+    assert account.username == '张"三"'
+    assert account.school == "南山\r\n大学"
+
+
+def test_admin_import_reports_physical_line_numbers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    csv_text = CSV_HEADER + (
+        "\n"
+        "用户,bad-line-3,123456,student,true,学校,专业,一班\n"
+        "\n"
+        "\n"
+        '用户,bad-line-7,123456,student,true,"学\n校",专业,一班\n'
+        "用户,bad-line-8,123456,student,true,学校,专业,一班\n"
+    )
+
+    body = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    ).json()
+
+    assert [(f["row"], f["identifier"]) for f in body["failures"]] == [
+        (3, "bad-line-3"),
+        (7, "bad-line-7"),
+        (8, "bad-line-8"),
+    ]
+
+
+def test_admin_import_savepoint_keeps_later_rows_after_failed_create(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    token = login_token(client, "13297540721", "123456")
+    headers = {"Authorization": f"Bearer {token}"}
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    with Session(engine) as session:
+        session.exec(
+            text(
+                'ALTER TABLE "user" '
+                "ADD CONSTRAINT chk_test_no_db_fail CHECK (username <> 'db-fail')"
+            )
+        )
+        session.commit()
+    csv_text = CSV_HEADER + (
+        "先成功,create-before@example.com,valid-password-123,student,true,学校,专业,一班\n"
+        "db-fail,create-fail@example.com,valid-password-123,student,true,学校,专业,一班\n"
+        "后成功,create-after@example.com,valid-password-123,student,true,学校,专业,一班\n"
+    )
+
+    body = client.post(
+        "/api/admin/accounts/import", headers=headers, json={"csv_text": csv_text}
+    ).json()
+
+    assert (body["created"], body["updated"], body["failed"]) == (2, 0, 1)
+    assert body["failures"][0]["row"] == 3
+    assert "数据库写入失败" in body["failures"][0]["reason"]
+    with Session(engine) as session:
+        identifiers = set(session.exec(select(User.identifier)).all())
+    assert {"create-before@example.com", "create-after@example.com"} <= identifiers
+    assert "create-fail@example.com" not in identifiers
