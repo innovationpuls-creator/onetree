@@ -130,7 +130,25 @@ export interface SlideToSubmitProps {
 	/** 纸面用 "paper"（默认），深墨块上用 "ink"。 */
 	tone?: "paper" | "ink";
 }
+/** 拖的时候，它所在的浮层和后面的页面朝终点陷下去；弹回时跟着回平。不用自己接。 */
 export declare function SlideToSubmit(props: SlideToSubmitProps): ReactElement;
+
+export interface StepRingProps {
+	/** 0 到 1。到 1 时变成学完的绿点，涨一下再回来。 */
+	value: number;
+}
+/** 小节的进度环，18px。旁边要写小节名，写好了要用文字告诉读屏。 */
+export declare function StepRing(props: StepRingProps): ReactElement;
+
+export interface StageNavProps {
+	/** 按先后排，2 到 5 段。 */
+	stages: readonly { value: string; label: string }[];
+	/** 现在这一段的 value。变了，底块就走过去。 */
+	value: string;
+	ariaLabel: string;
+}
+/** 旅程导航：现在在哪一段。只显示位置，不能点；能点的用 Tabs。 */
+export declare function StageNav(props: StageNavProps): ReactElement;
 
 /* ---------- 表单 ---------- */
 
@@ -644,6 +662,36 @@ export interface WaveOptions {
 }
 /** 整页换成下一页，只给登录进入萌芽、学完一章。浪走完才兑现。 */
 export declare function wavePage(options: WaveOptions): Promise<void>;
+
+export interface OpenPageOptions {
+	/** 从哪里长出来：那一行、那个按钮。默认是刚才按下的控件。 */
+	from?: Element;
+	/** 那一行里的名称，它会走到新页的 h1 上。两处的文字要一样。 */
+	title?: Element | null;
+	/** 同步换好内容，React 用 flushSync。 */
+	swap: () => void;
+	/** 整页的内容，默认是 `<main>`。 */
+	page?: () => HTMLElement | null;
+}
+/** 从按下的那一处长成新的一页：进课程、进测验。走完才兑现。 */
+export declare function openPage(options: OpenPageOptions): Promise<void>;
+export interface ClosePageOptions {
+	/** 缩回哪里。写成函数，换回旧页以后才去找。 */
+	to: Element | null | undefined | (() => Element | null | undefined);
+	/** 那一行里的名称，新页的 h1 走回它的位置。 */
+	title?: Element | null | (() => Element | null | undefined);
+	swap: () => void;
+	page?: () => HTMLElement | null;
+}
+/** 整页缩回按下的那一处，滚动位置和焦点一起还原。 */
+export declare function closePage(options: ClosePageOptions): Promise<void>;
+
+/** 进度环（`.step-ring`）填到 value，0 到 1；到 1 时变绿、涨一下。 */
+export declare function fillRing(ring: HTMLElement, value: number): void;
+/** 页面跟到正在写的那一处；已经看得见就不动，人自己滚了就让开。到了才兑现。 */
+export declare function followTo(el: Element): Promise<void>;
+/** `.field-path` 里学完的那一站长出一片叶子。已经有就不再长。 */
+export declare function sprout(station: HTMLElement): Promise<void>;
 
 /* ---------- AI 动作 ---------- */
 

@@ -162,6 +162,16 @@ input:is([type="radio"], [type="checkbox"]):focus-visible {
 	padding-block: var(--space-12);
 	line-height: 1.6;
 }
+/* 整行能点：点开的那一行会长成新的一页 */
+button.list-row {
+	inline-size: 100%;
+	text-align: start;
+}
+button.list-row:focus-visible {
+	border-radius: var(--radius-sm);
+	outline: 2px solid var(--color-focus-ring);
+	outline-offset: 4px;
+}
 .list-row > * {
 	flex: none;
 }

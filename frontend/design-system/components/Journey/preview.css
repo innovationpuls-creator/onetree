@@ -1,22 +1,49 @@
 .journey {
 	display: grid;
+	grid-template-columns: 11rem minmax(0, 1fr);
+	column-gap: var(--space-40);
 	align-content: start;
 	min-block-size: 100svh;
-	padding: var(--space-48) max(var(--space-40), calc((100% - 72rem) / 2))
+	padding: var(--space-96) max(var(--space-40), calc((100% - 72rem) / 2))
 		var(--space-120);
 }
-/* 整页的底色在 body 上，不跟着内容一起倾、一起缩 */
-body {
-	background:
-		radial-gradient(
-			70rem 40rem at 100% 100%,
-			oklch(88% 0.09 60 / 0.6),
-			oklch(88% 0.09 60 / 0)
-		)
-		fixed,
-		var(--color-background);
+/* 导航一直在：换到哪一段，它当时就动 */
+.journey-nav {
+	position: fixed;
+	inset: var(--space-16) 0 auto;
+	z-index: 60;
+	display: grid;
+	justify-items: center;
+	pointer-events: none;
+}
+/* 正文滚到导航下面时先化开，不和它的字撞在一起 */
+.journey-nav::before {
+	position: absolute;
+	inset: calc(var(--space-16) * -1) 0 calc(var(--space-20) * -1);
+	backdrop-filter: blur(14px);
+	mask: linear-gradient(oklch(0% 0 0) 60%, oklch(0% 0 0 / 0));
+	content: "";
+}
+.journey-nav > * {
+	position: relative;
+}
+.journey-steps {
+	position: sticky;
+	inset-block-start: var(--space-96);
+	display: grid;
+	align-self: start;
+	gap: var(--space-16);
+	padding-block-start: var(--space-24);
+	font-size: var(--text-body-sm);
+	color: var(--color-text-secondary);
+}
+.journey-steps > li {
+	display: flex;
+	align-items: center;
+	gap: var(--space-12);
 }
 .journey-head {
+	grid-column: 1 / -1;
 	display: flex;
 	flex-wrap: wrap;
 	align-items: end;
@@ -33,7 +60,7 @@ body {
 	border-block-start: 1px solid var(--color-border-subtle);
 }
 .journey-section {
-	scroll-margin-block: var(--space-24) var(--space-120);
+	scroll-margin-block: var(--space-96) var(--space-120);
 }
 .journey-section h2 {
 	margin-block-end: var(--space-8);
@@ -58,6 +85,7 @@ body {
 	outline-offset: 3px;
 }
 .journey-next {
+	grid-column: 2;
 	padding-block-start: var(--space-8);
 	scroll-margin-block-end: var(--space-32);
 }
@@ -122,7 +150,25 @@ body {
 .ui-dialog-footer .slide-submit {
 	inline-size: 100%;
 }
+@media (max-width: 1099px) {
+	.journey {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.journey-next {
+		grid-column: auto;
+	}
+	.journey-steps {
+		position: static;
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-8) var(--space-20);
+		padding-block: 0 var(--space-16);
+	}
+}
 @media (max-width: 767px) {
+	.journey-nav ~ .field .field-body {
+		padding-block-start: var(--space-96);
+	}
 	.journey {
 		padding-inline: var(--space-20);
 		padding-block-end: 20rem;

@@ -16,6 +16,9 @@
 | 招牌背景的颜色和弧线形状 | `art/field.mjs`，改完运行它，重新画图（需要 `cwebp`） |
 | 动词的类名、独立页面用的函数 | `src/verbs.css`、`src/kit.ts`、`src/play.ts` |
 | 起因、接力、浪潮翻页 | `src/cause.ts`、`src/relay.ts`、`src/wave.ts` |
+| 从按下的那一处长成整页 | `src/openPage.ts` |
+| 进度环、旅程导航、页面跟随、新叶、滑块带动页面、内容页的光 | `src/journey.ts`、`src/journey.css`、`src/pull.ts` |
+| 怎么构思一件新作品 | `docs/design.md` |
 | 令牌的用途说明，文字颜色能放在哪些底色上 | `build/notes.mjs`。写了底色的颜色，对比度不够会直接报错 |
 | 标志、背景图 | `assets/`，见下面“换素材” |
 | 封面 | `components/Cover/preview.html`，一张 SVG 加两行字，不放图片和角色 |

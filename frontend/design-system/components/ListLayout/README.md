@@ -2,12 +2,14 @@
 
 内容页的骨架：导航、深墨块、列表、进度条、操作结果。都是类名，静态页面和 React 都能用。
 
+这是一个示例，不是必须照用的版式：先按 `design.md` 想清楚这一页最重要的一件事。
+
 - **用在**：课程列表、设置、表单、长文。
 - **不用在**：首页和落地页（用 `PageLayout`）、答题（用 `QuizLayout`）。
 
 | 类名 | 用途 |
 | --- | --- |
-| `.page` | 写在 `<main>` 上：居中、限宽、留白。`data-width="wide"` 给两栏，`narrow` 给表单 |
+| `.page` | 写在 `<main>` 上：居中、限宽、留白。加 `data-light` 就有一处光从右上来，`left`、`bottom` 换方向。`data-width="wide"` 给两栏，`narrow` 给表单 |
 | `.page-header` | 页头：标题，加右侧的按钮 |
 | `.brand-ink` 加 `data-hero` | 页首的深墨块，放现在要做的那件事，每页一块。同一页已经有 `.field` 时不再用 |
 | `.section-head` | 区块标题一行，右边可以放数量或按钮 |
@@ -21,7 +23,7 @@
 | `.notice` | 操作结果 |
 
 ```html
-<main class="page">
+<main class="page" data-light>
   <section class="brand-ink" data-hero>
     <h1 class="h2">第 3 章　极限与连续</h1>
     <p>还剩两节和一次测验。</p>
@@ -55,5 +57,7 @@
 别的行不跟着变：不禁用它们的按钮，可以接着移除下一门。
 
 被点的按钮跟着那一行消失时，把焦点移到“撤销”；撤销后移回那一行的按钮。
+
+点一行进详情，用 `openPage` 让那一行长成整页，见 `PageOpen`。
 
 区块之间用留白分开，不给区块套卡片。列表增删用 `OneTree.flipList`，留下的行会滑到新位置。离开的那一行会留一个带 `inert` 的副本在列表里淡出，所以数量从数据里算，不要直接数 `.list-row`。
