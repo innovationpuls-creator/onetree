@@ -7,7 +7,7 @@ from typing import Any, TypeVar
 
 from dotenv import load_dotenv
 from sqlalchemy import inspect
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlmodel import Session, SQLModel, create_engine, select
 from starlette.concurrency import run_in_threadpool
 
@@ -62,9 +62,33 @@ async def run_db(
     return await run_in_threadpool(run_db_sync, factory, operation, *args, **kwargs)
 
 
+def with_postgresql_utc_url(database_url: str | URL) -> str:
+    """Ensure PostgreSQL connections start in UTC without overwriting URL options."""
+    url = make_url(database_url)
+    if url.get_backend_name() != "postgresql":
+        return (
+            database_url
+            if isinstance(database_url, str)
+            else url.render_as_string(hide_password=False)
+        )
+    raw_options = url.query.get("options")
+    if isinstance(raw_options, tuple):
+        parts = [part.strip() for part in raw_options if part.strip()]
+    elif isinstance(raw_options, str) and raw_options.strip():
+        parts = [raw_options.strip()]
+    else:
+        parts = []
+    last = parts[-1] if parts else ""
+    if last != "-c TimeZone=UTC" and not last.endswith(" -c TimeZone=UTC"):
+        parts.append("-c TimeZone=UTC")
+    query = dict(url.query)
+    query["options"] = " ".join(parts)
+    return url.set(query=query).render_as_string(hide_password=False)
+
+
 def build_engine(database_url: str = DATABASE_URL) -> Engine:
     return create_engine(
-        database_url,
+        with_postgresql_utc_url(database_url),
         pool_pre_ping=True,
         pool_recycle=3600,
         pool_size=10,

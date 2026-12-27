@@ -289,7 +289,14 @@ def get_latest_grade_year(session: Session, user_uid: str) -> str:
 
 
 def _date_text(value: datetime | None) -> str:
-    return value.strftime("%Y.%m.%d") if value is not None else "--"
+    if value is None:
+        return "--"
+    utc_value = (
+        value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(timezone.utc)
+    )
+    return utc_value.strftime("%Y.%m.%d")
 
 
 def _string_list(value: object) -> list[str]:

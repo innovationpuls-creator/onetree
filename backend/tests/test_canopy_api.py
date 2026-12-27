@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from sqlmodel import Session, create_engine, select
+from sqlmodel import Session, select
 
+from app.database import build_engine
 from app.main import create_app
 from app.models import (
     ChapterProgress,
@@ -179,7 +180,7 @@ def test_canopy_overview_returns_calculated_tree_data(tmp_path: Path) -> None:
     database_url = postgresql_test_url(tmp_path, "canopy-overview")
     client = TestClient(create_app(database_url=database_url))
     token, _ = _register(client, "canopy-overview@example.com")
-    engine = create_engine(database_url)
+    engine = build_engine(database_url)
 
     profile_created_at = datetime(2026, 6, 1, tzinfo=timezone.utc)
     path_created_at = datetime(2026, 6, 2, tzinfo=timezone.utc)
@@ -350,7 +351,7 @@ def test_canopy_focus_only_uses_returned_courses(tmp_path: Path) -> None:
     client = TestClient(create_app(database_url=database_url))
     token, user_uid = _register(client, "canopy-focus@example.com")
     headers = {"Authorization": f"Bearer {token}"}
-    engine = create_engine(database_url)
+    engine = build_engine(database_url)
     older = datetime(2026, 6, 5, tzinfo=timezone.utc)
     newer = datetime(2026, 6, 6, tzinfo=timezone.utc)
 

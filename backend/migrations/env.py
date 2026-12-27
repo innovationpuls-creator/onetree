@@ -8,6 +8,7 @@ from sqlalchemy import engine_from_config, pool
 from sqlmodel import SQLModel
 
 import app.models  # noqa: F401
+from app.database import with_postgresql_utc_url
 
 config = context.config
 database_url = (
@@ -33,8 +34,12 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    section = dict(config.get_section(config.config_ini_section, {}))
+    sqlalchemy_url = section.get("sqlalchemy.url")
+    if sqlalchemy_url:
+        section["sqlalchemy.url"] = with_postgresql_utc_url(sqlalchemy_url)
     connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
+        section,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
