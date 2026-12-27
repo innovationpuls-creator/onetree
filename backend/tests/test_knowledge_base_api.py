@@ -948,11 +948,17 @@ def test_upload_textbook_file_creates_job_and_extracts_uploaded_docx_content(
         headers=headers,
         json=admitted_source_payload(source_id="source-upload"),
     )
+    client.post(
+        "/api/admin/knowledge-base/sources",
+        headers=headers,
+        json=admitted_source_payload(source_id="a-sorts-before-upload"),
+    )
 
     response = client.post(
         "/api/admin/knowledge-base/uploads",
         headers=headers,
         data={
+            "source_id": "source-upload",
             "title": "数据结构上传教材",
             "language": "zh",
             "description": "管理员上传的 DOCX 教材。",
@@ -1031,7 +1037,7 @@ def test_upload_textbook_file_allows_exact_limit_to_reach_file_validation(
     response = client.post(
         "/api/admin/knowledge-base/uploads",
         headers=headers,
-        data={"title": "边界教材"},
+        data={"title": "边界教材", "source_id": "source-upload"},
         files={"file": ("boundary.pdf", b"1234", "application/pdf")},
     )
 
@@ -1071,7 +1077,7 @@ def test_upload_textbook_file_rejects_byte_over_limit_before_create(
     response = client.post(
         "/api/admin/knowledge-base/uploads",
         headers=headers,
-        data={"title": "超限教材"},
+        data={"title": "超限教材", "source_id": "source-upload"},
         files={"file": ("too-large.pdf", b"12345", "application/pdf")},
     )
 
