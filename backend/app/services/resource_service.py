@@ -37,7 +37,9 @@ from app.orchestration.recovery import (
 )
 from app.orchestration.source_mode import section_source_issue
 from app.services.course_generation_status_service import (
+    assert_course_generation_lease,
     finish_course_generation,
+    has_active_course_generation_lease,
     renew_course_generation,
     start_course_generation,
 )
@@ -634,18 +636,38 @@ def save_section_phase(
     phase: str,
     value: dict | None,
     failure: str,
+    chapter_id: str,
+    lease_id: str,
 ) -> dict:
     """Atomically merge one section's phase result under the student lock.
 
-    Only this section's keys are touched, so concurrent sections never overwrite
-    each other.
+    Requires an active chapter generation lease (checked before acquiring the DB
+    lock and again immediately before commit, as the lease is held in process
+    memory rather than PostgreSQL). Only this section's keys are touched, so
+    concurrent sections never overwrite each other.
     """
     if phase not in PHASES:
         raise ResourceRequestError("未知的资源阶段。")
+    chapter_key = chapter_id.strip()
+    assert_course_generation_lease(user_uid, course_id, chapter_key, lease_id)
     try:
         lock_student(session, user_uid)
         outline = copy.deepcopy(_load(session, user_uid, course_id))
         section = _section(outline, section_id)
+        chapter_root = common_mod._resolve_root_section_for_reference(
+            outline, chapter_key
+        )
+        chapter_root_id = (
+            _clean(chapter_root.get("section_id"))
+            if isinstance(chapter_root, dict)
+            else ""
+        )
+        if (
+            not chapter_root_id
+            or common_mod._root_section_id_for_section(outline, section)
+            != chapter_root_id
+        ):
+            raise ResourceRequestError("指定小节不属于该章节。")
         failed = bool(failure)
         if not failed:
             if phase == "compose":
@@ -677,6 +699,7 @@ def save_section_phase(
             failure_reason=failure,
         )
         upsert_user_course_knowledge_outline(session, user_uid, outline, commit=False)
+        assert_course_generation_lease(user_uid, course_id, chapter_key, lease_id)
         session.commit()
     except Exception:
         session.rollback()
@@ -697,14 +720,29 @@ def finish_generation(
     succeeded_section_ids: list[str],
     lease_id: str,
 ) -> dict:
-    """Release this run's chapter lease (always); score what was produced."""
+    """Release this run's chapter lease if still owned; score only while owning it."""
+    if not has_active_course_generation_lease(
+        user_uid, course_id, chapter_id, lease_id
+    ):
+        return {"released": False, "scored": False}
     scored = False
+    still_owned = True
+    released = False
     try:
         if succeeded_section_ids:
             outline = get_user_course_knowledge_outline(session, user_uid, course_id)
             if isinstance(outline, dict):
+                if not has_active_course_generation_lease(
+                    user_uid, course_id, chapter_id, lease_id
+                ):
+                    still_owned = False
+                    return {"released": False, "scored": False}
                 markdown_mod._score_generated_resources(user_uid, outline)
-                scored = True
+                if not has_active_course_generation_lease(
+                    user_uid, course_id, chapter_id, lease_id
+                ):
+                    still_owned = False
+                    return {"released": False, "scored": False}
                 rows = session.exec(
                     select(ChapterWeakness).where(
                         ChapterWeakness.user_uid == user_uid,
@@ -715,14 +753,24 @@ def finish_generation(
                 for row in rows:
                     row.consumed = True
                     session.add(row)
+                if not has_active_course_generation_lease(
+                    user_uid, course_id, chapter_id, lease_id
+                ):
+                    still_owned = False
+                    session.rollback()
+                    return {"released": False, "scored": False}
                 session.commit()
+                scored = True
     except Exception:  # noqa: BLE001 - scoring is best effort, the lock must still be released
         session.rollback()
         logger.warning(
             "Resource scoring failed for %s/%s", user_uid, course_id, exc_info=True
         )
     finally:
-        released = finish_course_generation(user_uid, course_id, chapter_id, lease_id)
+        if still_owned:
+            released = finish_course_generation(
+                user_uid, course_id, chapter_id, lease_id
+            )
     return {"released": released, "scored": scored}
 
 

@@ -111,7 +111,15 @@ export interface FakeResources {
 	renews: Array<{ chapterId: string; leaseId: string }>;
 	/** What renewals answer; false = another run now holds the chapter. */
 	renewResult: boolean;
-	saves: Array<{ sectionId: string; phase: ResourcePhase; value?: unknown; failure?: string; at: number }>;
+	saves: Array<{
+		sectionId: string;
+		chapterId: string;
+		leaseId: string;
+		phase: ResourcePhase;
+		value?: unknown;
+		failure?: string;
+		at: number;
+	}>;
 	checkpoints: Map<string, Partial<Record<ResourcePhase, string>>>;
 	markdownFocus: string[];
 	validations: Array<{ sectionId: string; markdown: string }>;
@@ -128,6 +136,8 @@ export interface FakeResources {
 	videoSpans: Array<{ sectionId: string; start: number; end: number }>;
 	animationSpans: Array<{ sectionId: string; start: number; end: number }>;
 	failSaveOf: { sectionId: string; phase: ResourcePhase } | null;
+	/** Simulate backend 409 lease rejection on a matching save. */
+	saveConflictOf: { sectionId: string; phase: ResourcePhase; onFailure?: boolean } | null;
 	markdownDelayMs: Record<string, number>;
 }
 
@@ -218,6 +228,7 @@ export function fakeBackend(): FakeBackend {
 			videoSpans: [],
 			animationSpans: [],
 			failSaveOf: null,
+			saveConflictOf: null,
 			markdownDelayMs: {},
 		},
 		async prepareResourceGeneration(_uid, courseId, chapterRef, mode, focus, confirmResume) {
@@ -322,10 +333,26 @@ export function fakeBackend(): FakeBackend {
 		},
 		async saveSectionResource(_uid, _course, sectionId, body) {
 			const r = backend.resource;
+			if (
+				r.saveConflictOf &&
+				r.saveConflictOf.sectionId === sectionId &&
+				r.saveConflictOf.phase === body.phase &&
+				(!r.saveConflictOf.onFailure || Boolean(body.failure))
+			) {
+				throw new BackendBusinessError(409, "这一章的生成租约已失效或已被其他任务接管，本次写入已拒绝。");
+			}
 			if (r.failSaveOf && r.failSaveOf.sectionId === sectionId && r.failSaveOf.phase === body.phase && !body.failure) {
 				throw new BackendBusinessError(500, "存储异常");
 			}
-			r.saves.push({ sectionId, phase: body.phase, value: body.value, failure: body.failure, at: Date.now() });
+			r.saves.push({
+				sectionId,
+				chapterId: body.chapter_id,
+				leaseId: body.lease_id,
+				phase: body.phase,
+				value: body.value,
+				failure: body.failure,
+				at: Date.now(),
+			});
 			const current = r.checkpoints.get(sectionId) ?? {};
 			current[body.phase] = body.failure ? "failed" : "completed";
 			r.checkpoints.set(sectionId, current);

@@ -419,7 +419,13 @@ export interface BackendClient {
 		userUid: string,
 		courseId: string,
 		sectionId: string,
-		body: { phase: ResourcePhase; value?: Record<string, unknown> | null; failure?: string },
+		body: {
+			chapter_id: string;
+			lease_id: string;
+			phase: ResourcePhase;
+			value?: Record<string, unknown> | null;
+			failure?: string;
+		},
 	): Promise<void>;
 	getForestMaterial(
 		userUid: string,

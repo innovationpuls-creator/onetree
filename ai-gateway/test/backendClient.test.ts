@@ -43,6 +43,28 @@ describe("backend client", () => {
 		expect(JSON.parse(String(init.body))).toEqual({ mode: "regenerate", regeneration_focus: "多举例", confirm_resume: false });
 	});
 
+	it("sends chapter_id and lease_id when saving a section resource and surfaces 409", async () => {
+		const fetchImpl = vi.fn(async () => json({ detail: "租约已失效" }, 409));
+		const { client: c } = client(fetchImpl as unknown as typeof fetch);
+		await expect(
+			c.saveSectionResource("u", "c", "1.1", {
+				chapter_id: "1",
+				lease_id: "lease-1",
+				phase: "markdown",
+				value: { markdown: "x" },
+			}),
+		).rejects.toMatchObject({ status: 409, detail: "租约已失效" });
+		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe("http://backend:8000/internal/students/u/courses/c/sections/1.1/resources");
+		expect(init.method).toBe("PUT");
+		expect(JSON.parse(String(init.body))).toEqual({
+			chapter_id: "1",
+			lease_id: "lease-1",
+			phase: "markdown",
+			value: { markdown: "x" },
+		});
+	});
+
 	it("maps 5xx, network failure, timeout and token rejection to 503 without leaking the token", async () => {
 		const cases: Array<() => Promise<Response>> = [
 			async () => json({}, 500),

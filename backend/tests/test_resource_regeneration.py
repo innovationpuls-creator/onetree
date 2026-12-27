@@ -75,9 +75,22 @@ class Chapter:
         return res.json()
 
     def save(self, section_id: str, phase: str, value=None, failure: str = "") -> None:
-        _save(
-            self.client, self.course_id, section_id, phase, value, failure
-        ).raise_for_status()
+        lease = lock_service.start_course_generation(DEMO_USER_UID, self.course_id, "1")
+        try:
+            _save(
+                self.client,
+                self.course_id,
+                section_id,
+                phase,
+                value,
+                failure,
+                chapter_id="1",
+                lease_id=lease.lease_id,
+            ).raise_for_status()
+        finally:
+            lock_service.finish_course_generation(
+                DEMO_USER_UID, self.course_id, "1", lease.lease_id
+            )
 
     def write_markdown(self, section_id: str, version: str) -> None:
         raw = GOOD_MARKDOWN.replace("教材强调", f"【{version}】教材强调")
