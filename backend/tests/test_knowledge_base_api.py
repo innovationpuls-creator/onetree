@@ -559,7 +559,9 @@ def test_run_ingestion_job_rejects_non_queued_status(
     assert run_response.json()["detail"] == "只有 queued 整理任务可以开始。"
 
 
-def test_run_textbook_organize_rejects_running_job(tmp_path: Path, monkeypatch) -> None:
+def test_run_textbook_organize_returns_existing_running_job(
+    tmp_path: Path, monkeypatch
+) -> None:
     client = make_client(tmp_path, monkeypatch)
     headers = admin_headers(client)
     client.post(
@@ -592,8 +594,9 @@ def test_run_textbook_organize_rejects_running_job(tmp_path: Path, monkeypatch) 
         headers=headers,
     )
 
-    assert run_response.status_code == 400
-    assert run_response.json()["detail"] == "教材整理任务正在运行。"
+    assert run_response.status_code == 202
+    assert run_response.json()["job_id"] == job_response.json()["job_id"]
+    assert run_response.json()["status"] == "running"
 
 
 def test_find_materials_returns_only_admitted_sources_and_updates_gap(

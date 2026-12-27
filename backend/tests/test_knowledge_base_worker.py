@@ -19,7 +19,6 @@ from app.services.knowledge_base_service import (
     complete_knowledge_base_ingestion_job,
     create_knowledge_base_ingestion_job,
     publish_textbook,
-    queue_textbook_source_ingestion_for_textbook,
     run_claimed_textbook_source_ingestion,
     run_textbook_source_ingestion,
 )
@@ -605,15 +604,6 @@ def test_standalone_complete_and_fail_preserve_published_textbook(
         )
         session.add(
             KnowledgeBaseIngestionJob(
-                job_id="job-complete",
-                textbook_id="textbook-direct-paths",
-                job_type="agent_organize",
-                status="running",
-                started_at=now,
-            )
-        )
-        session.add(
-            KnowledgeBaseIngestionJob(
                 job_id="job-fail",
                 textbook_id="textbook-direct-paths",
                 job_type="agent_organize",
@@ -643,6 +633,16 @@ def test_standalone_complete_and_fail_preserve_published_textbook(
         assert failed.status == "failed"
         assert failed.error_message == "parse blew up"
 
+        session.add(
+            KnowledgeBaseIngestionJob(
+                job_id="job-complete",
+                textbook_id="textbook-direct-paths",
+                job_type="agent_organize",
+                status="running",
+                started_at=now,
+            )
+        )
+        session.commit()
         blocked_complete = complete_knowledge_base_ingestion_job(
             session, "job-complete"
         )
@@ -1012,7 +1012,7 @@ def test_concurrent_publish_catches_job_created_while_waiting_on_textbook_lock(
         )
         session.commit()
 
-    real_create = kb_service._create_ingestion_job_for_locked_textbook
+    real_create = kb_service._add_ingestion_job
     creator_locked_textbook = threading.Event()
     release_creator = threading.Event()
 
@@ -1021,9 +1021,7 @@ def test_concurrent_publish_catches_job_created_while_waiting_on_textbook_lock(
         assert release_creator.wait(timeout=5)
         return real_create(*args, **kwargs)
 
-    monkeypatch.setattr(
-        kb_service, "_create_ingestion_job_for_locked_textbook", paused_create
-    )
+    monkeypatch.setattr(kb_service, "_add_ingestion_job", paused_create)
 
     def creator() -> KnowledgeBaseIngestionJob:
         with Session(engine) as session:
@@ -1072,8 +1070,9 @@ def test_queue_ingestion_refreshes_cached_queued_job_status(tmp_path: Path) -> N
             claimed = claim_next_ingestion_job(side_session, "worker-1", now)
             assert claimed is not None
             assert claimed.status == "running"
-        with pytest.raises(ValueError, match="教材整理任务正在运行。"):
-            queue_textbook_source_ingestion_for_textbook(session, "textbook-worker")
+        returned = create_knowledge_base_ingestion_job(session, "textbook-worker")
+        assert returned.job_id == job.job_id
+        assert returned.status == "running"
 
 
 def test_concurrent_delete_create_and_claim_have_no_deadlock(

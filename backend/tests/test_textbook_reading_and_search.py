@@ -39,8 +39,8 @@ from app.services.embedding_client import (
     load_embedding_settings,
 )
 from app.services.knowledge_base_service import (
+    create_knowledge_base_ingestion_job,
     publish_textbook,
-    queue_textbook_source_ingestion_for_textbook,
     upsert_structured_textbook,
 )
 from app.services.section_index_text import (
@@ -601,7 +601,7 @@ def _organize(
         lambda *_: (outline, contents),
     )
     with Session(engine) as session:
-        queue_textbook_source_ingestion_for_textbook(session, "tb-again")
+        create_knowledge_base_ingestion_job(session, "tb-again")
         later = datetime.now(timezone.utc) + timedelta(minutes=1)
         job = worker.claim_next_ingestion_job(session, "worker-1", later)
         return worker.process_claimed_ingestion_job(session, job)
@@ -723,10 +723,11 @@ def test_run_worker_takes_queued_ingestion_jobs_before_indexing(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with Session(engine) as session:
-        for job_id in ("job-1", "job-2"):
+        _add_textbook(session, "tb-draft-2", "draft")
+        for job_id, textbook_id in (("job-1", "tb-draft"), ("job-2", "tb-draft-2")):
             session.add(
                 KnowledgeBaseIngestionJob(
-                    job_id=job_id, textbook_id="tb-draft", job_type="agent_organize"
+                    job_id=job_id, textbook_id=textbook_id, job_type="agent_organize"
                 )
             )
             session.commit()
