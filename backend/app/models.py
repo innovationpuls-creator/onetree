@@ -561,6 +561,11 @@ class KnowledgeBaseIngestionJob(SQLModel, table=True):
     finished_at: datetime | None = Field(default=None)
 
 
+class TextbookUploadCleanup(SQLModel, table=True):
+    path: str = Field(primary_key=True, max_length=1024)
+    available_at: datetime
+
+
 class WorkerHeartbeat(SQLModel, table=True):
     """Last observed liveness signal for a durable background worker."""
 
