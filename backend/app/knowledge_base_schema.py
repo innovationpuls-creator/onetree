@@ -72,3 +72,13 @@ def enforce_single_active_ingestion_job(connection: Connection) -> None:
             "WHERE status IN ('queued', 'running')"
         )
     )
+
+
+def upgrade_textbook_content_revision(connection: Connection) -> None:
+    """Add content_revision to textbook for optimistic outline locking."""
+    connection.execute(
+        text(
+            "ALTER TABLE IF EXISTS textbook "
+            "ADD COLUMN IF NOT EXISTS content_revision INTEGER NOT NULL DEFAULT 0"
+        )
+    )

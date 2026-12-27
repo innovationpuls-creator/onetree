@@ -2630,6 +2630,15 @@ export interface components {
 			/** Textbook Id */
 			textbook_id: string;
 		};
+		/** TextbookOutlineUpdateRequest */
+		TextbookOutlineUpdateRequest: {
+			/** Outline */
+			outline: {
+				[key: string]: unknown;
+			};
+			/** Expected Revision */
+			expected_revision: number;
+		};
 		/** TextbookRead */
 		TextbookRead: {
 			/** Textbook Id */
@@ -2706,6 +2715,8 @@ export interface components {
 			 * @default
 			 */
 			ingestion_error_message: string;
+			/** Content Revision */
+			content_revision: number;
 			/** Published At */
 			published_at?: string | null;
 			/** Unpublished At */
@@ -4442,9 +4453,7 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				"application/json": {
-					[key: string]: unknown;
-				};
+				"application/json": components["schemas"]["TextbookOutlineUpdateRequest"];
 			};
 		};
 		responses: {

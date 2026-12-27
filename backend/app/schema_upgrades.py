@@ -10,7 +10,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.engine.reflection import Inspector
 from sqlmodel import Session, select
 
-from app.knowledge_base_schema import enforce_single_active_ingestion_job
+from app.knowledge_base_schema import (
+    enforce_single_active_ingestion_job,
+    upgrade_textbook_content_revision,
+)
 from app.models import (
     KnowledgeBaseIngestionJob,
     KnowledgeGap,
@@ -65,6 +68,7 @@ def run_schema_upgrades(engine: Engine) -> None:
             _ensure_knowledge_base_check_constraints(connection, inspector)
             _ensure_knowledge_base_unique_constraints(connection, inspector)
             enforce_single_active_ingestion_job(connection)
+            upgrade_textbook_content_revision(connection)
             _upgrade_textbook_section_content_original_column(connection, inspector)
             _recalculate_knowledge_gap_follow_counts(connection, inspector)
             _upgrade_user_role_column(connection, inspector)

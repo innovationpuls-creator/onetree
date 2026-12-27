@@ -49,11 +49,13 @@ from app.schemas import (
     StructuredTextbookCreateRequest,
     TextbookExtensionResourceCreateRequest,
     TextbookExtensionResourceRead,
+    TextbookOutlineUpdateRequest,
     TextbookRead,
     TextbookSectionContentRead,
 )
 from app.services.knowledge_base_service import (
     TextbookIngestionConflictError,
+    TextbookOutlineConflictError,
     add_textbook_extension_resource,
     confirm_textbook_source_result,
     create_knowledge_base_ingestion_job,
@@ -67,6 +69,7 @@ from app.services.knowledge_base_service import (
     lock_textbook_for_update,
     publish_textbook,
     textbook_payload_covers_topic,
+    update_textbook_outline,
     upsert_structured_textbook,
 )
 from app.services.section_index_service import delete_section_index
@@ -273,17 +276,19 @@ def _register_textbook_outline_routes(
     )
     def update_admin_textbook_outline(
         textbook_id: str,
-        outline: dict[str, object],
+        payload: TextbookOutlineUpdateRequest,
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> Textbook:
         textbook = _get_textbook_or_404(session, textbook_id, for_update=True)
-        textbook.outline = outline
-        textbook.outline_review_status = "approved"
-        session.add(textbook)
-        session.commit()
-        session.refresh(textbook)
-        return textbook
+        try:
+            return update_textbook_outline(
+                session, textbook, payload.outline, payload.expected_revision
+            )
+        except (TextbookOutlineConflictError, TextbookIngestionConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _register_textbook_lifecycle_routes(
@@ -309,6 +314,7 @@ def _register_textbook_lifecycle_routes(
             )
         textbook.student_availability_status = "unpublished"
         textbook.unpublished_at = datetime.now(timezone.utc)
+        textbook.content_revision += 1
         session.add(textbook)
         session.commit()
         session.refresh(textbook)

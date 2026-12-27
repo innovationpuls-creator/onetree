@@ -330,7 +330,10 @@ export function AdminKnowledgeBasePage({
 		}
 	}, [knowledgeBaseApi, loadKnowledgeBase, selectedTextbook, token]);
 
-	const handleSaveOutline = async (outlineData: unknown) => {
+	const handleSaveOutline = async (
+		outlineData: unknown,
+		expectedRevision: number,
+	) => {
 		if (!token || !selectedTextbook) return;
 		setBusy(true);
 		setError(null);
@@ -339,6 +342,7 @@ export function AdminKnowledgeBasePage({
 				token,
 				selectedTextbook.textbook_id,
 				outlineData,
+				expectedRevision,
 			);
 			replaceTextbook(updated);
 		} catch (err) {
@@ -470,6 +474,7 @@ export function AdminKnowledgeBasePage({
 				{error ? <p className="admin-error">{error}</p> : null}
 
 				<OutlineEditor
+					key={selectedTextbook.textbook_id}
 					textbook={selectedTextbook}
 					sections={selectedTextbookSections}
 					onSave={handleSaveOutline}

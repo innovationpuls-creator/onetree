@@ -26,7 +26,7 @@ interface OutlineData {
 interface OutlineEditorProps {
 	textbook: Textbook;
 	sections: TextbookSectionContent[];
-	onSave: (updatedOutline: OutlineData) => Promise<void>;
+	onSave: (updatedOutline: unknown, expectedRevision: number) => Promise<void>;
 }
 
 export function OutlineEditor({
@@ -35,6 +35,13 @@ export function OutlineEditor({
 	onSave,
 }: OutlineEditorProps) {
 	const [outline, setOutline] = useState<OutlineData>({ chapters: [] });
+	const [original, setOriginal] = useState({
+		outline: textbook.outline,
+		revision: textbook.content_revision,
+	});
+	const canEdit =
+		textbook.student_availability_status === "draft" ||
+		textbook.student_availability_status === "unpublished";
 	const [selectedSectionId, setSelectedSectionId] = useState<string | null>(
 		null,
 	);
@@ -42,8 +49,11 @@ export function OutlineEditor({
 	const [saveSuccess, setSaveSuccess] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	// Sync local state when textbook changes
 	useEffect(() => {
+		setOriginal({
+			outline: textbook.outline,
+			revision: textbook.content_revision,
+		});
 		if (textbook.outline && typeof textbook.outline === "object") {
 			const rawOutline = textbook.outline as Record<string, unknown>;
 			if (Array.isArray(rawOutline.chapters)) {
@@ -162,7 +172,10 @@ export function OutlineEditor({
 		setError(null);
 		setSaveSuccess(false);
 		try {
-			await onSave(outline);
+			await onSave(
+				applyOutlineTitles(original.outline, outline),
+				original.revision,
+			);
 			setSaveSuccess(true);
 			setTimeout(() => setSaveSuccess(false), 3000);
 		} catch (err) {
@@ -205,6 +218,8 @@ export function OutlineEditor({
 										<input
 											type="text"
 											className="chapter-title-input"
+											readOnly={!canEdit}
+											maxLength={256}
 											value={chapter.title}
 											onChange={(e) =>
 												handleChapterChange(chIdx, "title", e.target.value)
@@ -234,6 +249,8 @@ export function OutlineEditor({
 												<input
 													type="text"
 													className="section-title-input"
+													readOnly={!canEdit}
+													maxLength={256}
 													value={section.title}
 													onChange={(e) =>
 														handleSectionChange(
@@ -260,10 +277,13 @@ export function OutlineEditor({
 
 					<div className="outline-tree-footer">
 						{error && <p className="editor-error-msg">{error}</p>}
+						{textbook.student_availability_status === "published" && (
+							<p>下架教材后可修改标题，保存后可重新发布。</p>
+						)}
 						<Button
 							className="save-outline-btn"
 							onClick={handleSave}
-							disabled={isSaving}
+							disabled={!canEdit || isSaving}
 							icon={
 								isSaving ? (
 									<Loader2 className="spinner" size={16} />
@@ -344,4 +364,27 @@ export function OutlineEditor({
 			</div>
 		</div>
 	);
+}
+
+function applyOutlineTitles(
+	original: Textbook["outline"],
+	edited: OutlineData,
+) {
+	if (Array.isArray(original?.chapters) || !Array.isArray(original?.sections)) {
+		return { ...original, chapters: edited.chapters };
+	}
+	const titles = new Map<string, string>();
+	for (const chapter of edited.chapters) {
+		if (chapter.chapter_id) titles.set(chapter.chapter_id, chapter.title);
+		for (const section of chapter.sections) {
+			titles.set(section.section_id, section.title);
+		}
+	}
+	return {
+		...original,
+		sections: (original.sections as OutlineSection[]).map((section) => ({
+			...section,
+			title: titles.get(section.section_id) ?? section.title,
+		})),
+	};
 }
