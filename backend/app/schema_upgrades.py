@@ -81,6 +81,7 @@ def run_schema_upgrades(engine: Engine) -> None:
             _upgrade_user_cohort_columns(connection, inspector)
             _upgrade_cultivation_program_admin_column(connection, inspector)
             _upgrade_course_knowledge_outline_table(connection, inspector)
+            _upgrade_chapter_weakness_source(connection, inspector)
             _upgrade_profile_json_storage(connection, inspector)
             _drop_removed_agent_conversation_table(connection, inspector)
             _drop_removed_textbook_embedding_column(connection, inspector)
@@ -726,6 +727,18 @@ def _upgrade_profile_json_storage(
             "TYPE JSONB USING profile_data::jsonb"
         )
     )
+
+
+def _upgrade_chapter_weakness_source(connection: Any, inspector: Inspector) -> None:
+    if inspector.has_table("chapterweakness") and not any(
+        column["name"] == "source_section_id"
+        for column in inspector.get_columns("chapterweakness")
+    ):
+        connection.execute(
+            text(
+                "ALTER TABLE chapterweakness ADD COLUMN source_section_id VARCHAR(128)"
+            )
+        )
 
 
 def _upgrade_course_knowledge_outline_table(

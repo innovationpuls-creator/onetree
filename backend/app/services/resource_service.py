@@ -10,6 +10,7 @@ here and are exposed through narrow internal endpoints.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -37,8 +38,10 @@ from app.orchestration.recovery import (
 )
 from app.orchestration.source_mode import section_source_issue
 from app.services.course_generation_status_service import (
+    CourseGenerationStatus,
     assert_course_generation_lease,
     finish_course_generation,
+    get_course_generation_status,
     has_active_course_generation_lease,
     renew_course_generation,
     start_course_generation,
@@ -47,6 +50,7 @@ from app.services.course_knowledge_service import (
     get_user_course_knowledge_outline,
     upsert_user_course_knowledge_outline,
 )
+from app.services.forest_progress_service import weak_point_section_refs
 from app.services.forest_service import (
     chapter_generation_is_available,
     first_generatable_chapter_id,
@@ -204,6 +208,40 @@ def _section_info(outline: dict, target: dict) -> dict:
     }
 
 
+def _chapter_section_weaknesses(
+    session: Session, user_uid: str, course_id: str, chapter_id: str, outline: dict
+) -> dict[str, dict[str, str]]:
+    """Snapshot pending quiz weaknesses with a known section in this chapter."""
+    rows = session.exec(
+        select(ChapterWeakness).where(
+            ChapterWeakness.user_uid == user_uid,
+            ChapterWeakness.course_node_id == course_id,
+            ChapterWeakness.chapter_id == chapter_id,
+            ChapterWeakness.consumed.is_(False),
+        )
+    ).all()
+    if not rows:
+        return {}
+    refs = weak_point_section_refs(
+        outline,
+        chapter_id,
+        [
+            {
+                "knowledge_point_id": row.knowledge_point_id,
+                "source_section_id": row.source_section_id,
+            }
+            for row in rows
+        ],
+    )
+    by_section: dict[str, dict[str, str]] = {}
+    for row, ref in zip(rows, refs, strict=True):
+        if section_id := ref["section_id"]:
+            by_section.setdefault(section_id, {})[row.weakness_id] = (
+                row.knowledge_point_name or row.knowledge_point_id
+            )
+    return by_section
+
+
 def prepare_generation(
     session: Session,
     user_uid: str,
@@ -253,8 +291,15 @@ def prepare_generation(
         if mode == "generate"
         else None
     )
+    weaknesses = (
+        _chapter_section_weaknesses(session, user_uid, course_id, ref, outline)
+        if question is None
+        else {}
+    )
     try:
-        lease = start_course_generation(user_uid, course_id, ref)
+        lease = start_course_generation(
+            user_uid, course_id, ref, section_weaknesses=weaknesses
+        )
     except ValueError as exc:
         return {"status": "busy", "message": str(exc)}
     if question is not None:
@@ -300,6 +345,16 @@ def markdown_prompt(
         "",
         "完整文档",
     )
+    chapter_id = common_mod._root_section_id_for_section(outline, section)
+    generation = get_course_generation_status(
+        user_uid, course_id, chapter_id=chapter_id
+    )
+    weaknesses = generation.section_weaknesses.get(section_id) if generation else None
+    if weaknesses:
+        names = list(dict.fromkeys(weaknesses.values()))
+        query += "\n\n请在本节讲解和练习中重点覆盖这些测验薄弱知识点：" + json.dumps(
+            names, ensure_ascii=False
+        )
     if focus:
         query += f"\n\n学生希望下一版重点侧重：{focus}"
     return {
@@ -606,7 +661,7 @@ def _store_phase(outline: dict, section_id: str, phase: str, value: dict) -> Non
             checkpoints.pop(stale, None)
 
 
-def _publish_section(outline: dict, section_id: str) -> None:
+def _publish_section(outline: dict, section_id: str) -> list[str]:
     """就地拼装这一节，并让正文、视频、动画和拼装结果一起换成同一版。"""
     working = _working_outline(outline, section_id)
     parts = {
@@ -627,6 +682,7 @@ def _publish_section(outline: dict, section_id: str) -> None:
     errors = outline.get("section_resource_errors")
     if isinstance(errors, dict):
         errors.pop(section_id, None)
+    return markdown.get("quiz_weakness_ids", [])
 
 
 def _has_markdown(value: dict) -> bool:
@@ -634,19 +690,51 @@ def _has_markdown(value: dict) -> bool:
     return isinstance(text, str) and bool(_clean(text))
 
 
+def _consume_section_weaknesses(
+    session: Session, user_uid: str, course_id: str, chapter_id: str, ids: list[str]
+) -> None:
+    if not ids:
+        return
+    rows = session.exec(
+        select(ChapterWeakness).where(
+            ChapterWeakness.user_uid == user_uid,
+            ChapterWeakness.course_node_id == course_id,
+            ChapterWeakness.chapter_id == chapter_id,
+            ChapterWeakness.consumed.is_(False),
+            ChapterWeakness.weakness_id.in_(ids),
+        )
+    )
+    for row in rows:
+        row.consumed = True
+        session.add(row)
+
+
 def _complete_section_phase(
+    session: Session,
     outline: dict,
+    generation: CourseGenerationStatus,
     section_id: str,
     phase: str,
     value: dict | None,
 ) -> QualityResult | None:
     if phase == "compose":
-        _publish_section(outline, section_id)
+        ids = _publish_section(outline, section_id)
+        _consume_section_weaknesses(
+            session,
+            generation.user_uid,
+            generation.course_node_id,
+            generation.chapter_section_id,
+            ids,
+        )
         return quality_passed()
     if not value:
         raise ResourceRequestError("缺少阶段结果。")
-    if phase == "markdown" and not _has_markdown(value):
-        raise ResourceRequestError("缺少小节正文。")
+    if phase == "markdown":
+        if not _has_markdown(value):
+            raise ResourceRequestError("缺少小节正文。")
+        # Persist the snapshot alongside this Markdown for a later compose retry.
+        ids = list(generation.section_weaknesses.get(section_id, {}))
+        value = {**value, "quiz_weakness_ids": ids}
     _store_phase(outline, section_id, phase, value)
     if phase == "video" and (
         value.get("status") != "available"
@@ -701,6 +789,9 @@ def save_section_phase(
             != chapter_root_id
         ):
             raise ResourceRequestError("指定小节不属于该章节。")
+        generation = assert_course_generation_lease(
+            user_uid, course_id, chapter_key, lease_id
+        )
         failure = failure.strip()
         failed = bool(failure)
         if failed:
@@ -715,7 +806,9 @@ def save_section_phase(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         else:
-            quality = _complete_section_phase(outline, section_id, phase, value)
+            quality = _complete_section_phase(
+                session, outline, generation, section_id, phase, value
+            )
         refs = (
             {}
             if failed
@@ -775,23 +868,6 @@ def finish_generation(
                 ):
                     still_owned = False
                     return {"released": False, "scored": False}
-                rows = session.exec(
-                    select(ChapterWeakness).where(
-                        ChapterWeakness.user_uid == user_uid,
-                        ChapterWeakness.course_node_id == course_id,
-                        ChapterWeakness.consumed.is_(False),
-                    )
-                ).all()
-                for row in rows:
-                    row.consumed = True
-                    session.add(row)
-                if not has_active_course_generation_lease(
-                    user_uid, course_id, chapter_id, lease_id
-                ):
-                    still_owned = False
-                    session.rollback()
-                    return {"released": False, "scored": False}
-                session.commit()
                 scored = True
     except Exception:  # noqa: BLE001 - scoring is best effort, the lock must still be released
         session.rollback()

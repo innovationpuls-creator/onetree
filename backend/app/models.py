@@ -228,6 +228,7 @@ class ChapterWeakness(SQLModel, table=True):
     user_uid: str = Field(foreign_key="user.uid", index=True)
     course_node_id: str = Field(max_length=128)
     chapter_id: str = Field(max_length=64)
+    source_section_id: str | None = Field(default=None, max_length=128)
     knowledge_point_id: str = Field(max_length=128)
     knowledge_point_name: str = Field(default="", max_length=256)
     severity: int = Field(default=1, ge=1, le=3)

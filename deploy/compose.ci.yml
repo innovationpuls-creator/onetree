@@ -51,6 +51,7 @@ services:
     logging: *ci-logging
 
   nginx:
+    ports: !reset []
     environment:
       MAINTENANCE_BYPASS_TOKEN: compose-test-maintenance-bypass
       NGINX_CONFIG_MODE: bootstrap
