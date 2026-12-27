@@ -16,7 +16,8 @@ from urllib.parse import urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
 from app.core.observability import get_request_id
@@ -1411,30 +1412,36 @@ def create_or_update_knowledge_gap(
 ) -> KnowledgeGap:
     normalized_topic = normalized_topic.strip()
     now = datetime.now(timezone.utc)
-    gap = session.exec(
-        select(KnowledgeGap)
-        .where(KnowledgeGap.normalized_topic == normalized_topic)
-        .order_by(KnowledgeGap.gap_id)
-    ).first()
-    if gap is None:
-        gap = KnowledgeGap(
+    summary = student_goal_summary.strip()
+    gap_id = session.exec(
+        insert(KnowledgeGap)
+        .values(
             gap_id=_new_id("gap"),
             normalized_topic=normalized_topic,
             trigger_count=1,
             latest_triggered_at=now,
-            student_goal_summaries=[],
+            student_goal_summaries=[summary] if summary else [],
             status="open",
         )
-    else:
-        gap.trigger_count += 1
-        gap.latest_triggered_at = now
-
-    summary = student_goal_summary.strip()
-    if summary and summary not in gap.student_goal_summaries:
-        gap.student_goal_summaries = [*gap.student_goal_summaries, summary]
-
-    session.add(gap)
+        .on_conflict_do_update(
+            constraint="uq_knowledgegap_normalized_topic",
+            set_={
+                "trigger_count": KnowledgeGap.trigger_count + 1,
+                "latest_triggered_at": now,
+            },
+        )
+        .returning(KnowledgeGap.gap_id)
+    ).scalar_one()
+    if summary:
+        gap = session.exec(
+            select(KnowledgeGap).where(KnowledgeGap.gap_id == gap_id).with_for_update()
+        ).one()
+        if summary not in gap.student_goal_summaries:
+            gap.student_goal_summaries = [*gap.student_goal_summaries, summary]
+            session.add(gap)
     session.commit()
+    gap = session.get(KnowledgeGap, gap_id)
+    assert gap is not None
     session.refresh(gap)
     return gap
 
@@ -1442,27 +1449,32 @@ def create_or_update_knowledge_gap(
 def follow_knowledge_gap(
     session: Session, gap_id: str, user_uid: str
 ) -> KnowledgeGapFollow:
-    gap = session.get(KnowledgeGap, gap_id)
-    if gap is None:
+    if session.get(KnowledgeGap, gap_id) is None:
         raise ValueError("知识缺口不存在。")
 
-    existing_follow = session.exec(
+    follow_id = session.exec(
+        insert(KnowledgeGapFollow)
+        .values(
+            follow_id=_new_id("gap-follow"),
+            gap_id=gap_id,
+            user_uid=user_uid,
+            created_at=datetime.now(timezone.utc),
+        )
+        .on_conflict_do_nothing(constraint="uq_knowledgegapfollow_gap_user")
+        .returning(KnowledgeGapFollow.follow_id)
+    ).scalar_one_or_none()
+    if follow_id is not None:
+        session.exec(
+            update(KnowledgeGap)
+            .where(KnowledgeGap.gap_id == gap_id)
+            .values(follow_count=KnowledgeGap.follow_count + 1)
+        )
+    follow = session.exec(
         select(KnowledgeGapFollow).where(
             KnowledgeGapFollow.gap_id == gap_id,
             KnowledgeGapFollow.user_uid == user_uid,
         )
-    ).first()
-    if existing_follow is not None:
-        return existing_follow
-
-    follow = KnowledgeGapFollow(
-        follow_id=_new_id("gap-follow"),
-        gap_id=gap_id,
-        user_uid=user_uid,
-    )
-    gap.follow_count += 1
-    session.add(gap)
-    session.add(follow)
+    ).one()
     session.commit()
     session.refresh(follow)
     return follow

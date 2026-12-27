@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from sqlalchemy import event
@@ -11,11 +13,18 @@ from app.api.knowledge_base import _delete_or_archive_textbook
 from app.database import init_db
 from app.models import (
     KnowledgeBaseIngestionJob,
+    KnowledgeGap,
+    KnowledgeGapFollow,
     Textbook,
     TextbookUploadCleanup,
+    User,
 )
 from app.services import textbook_upload_storage as storage
-from app.services.knowledge_base_service import create_uploaded_textbook
+from app.services.knowledge_base_service import (
+    create_or_update_knowledge_gap,
+    create_uploaded_textbook,
+    follow_knowledge_gap,
+)
 from tests.fixtures.knowledge_base import enabled_source
 from tests.postgres import postgresql_test_url
 
@@ -152,3 +161,57 @@ def test_delete_keeps_other_references_and_never_follows_symlinks(
         symlink.symlink_to(outside)
         _delete_or_archive_textbook(session, another.textbook_id)
         assert outside.read_bytes() == b"outside"
+
+
+@pytest.mark.parametrize("followers", [("one", "two"), ("same", "same")])
+def test_concurrent_follow_count_matches_actual_inserts(engine, followers):
+    with Session(engine) as session:
+        session.add(KnowledgeGap(gap_id="gap", normalized_topic="矩阵"))
+        for uid in dict.fromkeys(followers):
+            session.add(User(uid=uid, username=uid, identifier=uid))
+        session.commit()
+
+    insert_gate = Barrier(2)
+
+    def wait_before_insert(_conn, _cursor, statement, *_args):
+        if statement.startswith("INSERT INTO knowledgegapfollow "):
+            insert_gate.wait(timeout=5)
+
+    def follow(uid: str):
+        with Session(engine) as session:
+            return follow_knowledge_gap(session, "gap", uid).follow_id
+
+    event.listen(engine, "before_cursor_execute", wait_before_insert)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [pool.submit(follow, uid) for uid in followers]
+            ids = {future.result(timeout=10) for future in pending}
+    finally:
+        event.remove(engine, "before_cursor_execute", wait_before_insert)
+
+    with Session(engine) as session:
+        gap = session.get(KnowledgeGap, "gap")
+        assert gap is not None
+        assert gap.follow_count == len(set(followers)) == len(ids)
+        assert {
+            row.follow_id for row in session.exec(select(KnowledgeGapFollow))
+        } == ids
+
+
+def test_concurrent_create_or_update_knowledge_gap_keeps_exact_trigger_count(engine):
+    def trigger(summary: str):
+        with Session(engine) as session:
+            return create_or_update_knowledge_gap(
+                session, "并发主题", student_goal_summary=summary
+            ).gap_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(trigger, s) for s in ("目标A", "目标B")]
+        ids = {future.result(timeout=10) for future in pending}
+
+    assert len(ids) == 1
+    with Session(engine) as session:
+        gap = session.get(KnowledgeGap, next(iter(ids)))
+        assert gap is not None
+        assert gap.trigger_count == 2
+        assert set(gap.student_goal_summaries) == {"目标A", "目标B"}
