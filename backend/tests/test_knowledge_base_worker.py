@@ -1021,9 +1021,7 @@ def test_concurrent_publish_catches_job_created_while_waiting_on_textbook_lock(
         assert release_creator.wait(timeout=5)
         return real_create(*args, **kwargs)
 
-    monkeypatch.setattr(
-        kb_service, "_add_ingestion_job", paused_create
-    )
+    monkeypatch.setattr(kb_service, "_add_ingestion_job", paused_create)
 
     def creator() -> KnowledgeBaseIngestionJob:
         with Session(engine) as session:
