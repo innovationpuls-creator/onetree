@@ -13,6 +13,7 @@ interface ProgramScopePanelProps {
 	scope: ProgramScope;
 	scopeOptions: ProgramScope[];
 	onChange: (nextScope: ProgramScope) => void;
+	onApply: (nextScope: ProgramScope) => void;
 }
 
 type ProgramScopeKey = keyof ProgramScope;
@@ -27,6 +28,7 @@ export function ProgramScopePanel({
 	scope,
 	scopeOptions,
 	onChange,
+	onApply,
 }: ProgramScopePanelProps) {
 	const [openField, setOpenField] = useState<ProgramScopeKey | null>(null);
 	const setScopeField = (key: ProgramScopeKey, value: string) => {
@@ -175,7 +177,9 @@ export function ProgramScopePanel({
 													aria-selected={option === item.value.trim()}
 													onMouseDown={(event) => event.preventDefault()}
 													onClick={() => {
-														setScopeField(item.key, option);
+														const nextScope = { ...scope, [item.key]: option };
+														onChange(nextScope);
+														onApply(nextScope);
 														setOpenField(null);
 													}}
 												>
@@ -209,6 +213,7 @@ export function ProgramScopePanel({
 							size="sm"
 							onClick={() => {
 								setOpenField(null);
+								onApply(scope);
 								setIsEditing(false);
 							}}
 						>

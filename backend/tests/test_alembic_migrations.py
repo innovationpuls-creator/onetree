@@ -25,7 +25,11 @@ _MODEL_CONFIG_TABLES = (
 def _assert_model_config_owner_delete_action(engine: Engine, action: str) -> None:
     inspector = inspect(engine)
     for table in _MODEL_CONFIG_TABLES:
-        (fk,) = inspector.get_foreign_keys(table)
+        (fk,) = [
+            key
+            for key in inspector.get_foreign_keys(table)
+            if key["constrained_columns"] == ["user_uid"]
+        ]
         assert fk["constrained_columns"] == ["user_uid"]
         assert fk["referred_table"] == "user"
         assert fk["referred_columns"] == ["uid"]
@@ -87,7 +91,7 @@ def test_empty_schema_upgrades_to_alembic_head(tmp_path: Path) -> None:
     assert table_names == set(SQLModel.metadata.tables) | {"alembic_version"}
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0018_program_draft"
+        assert revision.scalar_one() == "0019_model_provider_fk"
         column = connection.execute(
             text(
                 "SELECT is_nullable, column_default "
@@ -120,7 +124,7 @@ def test_alembic_prefers_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0018_program_draft"
+        assert revision.scalar_one() == "0019_model_provider_fk"
 
 
 def test_programmatic_alembic_config_precedes_database_url_environment(
@@ -142,7 +146,7 @@ def test_programmatic_alembic_config_precedes_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0018_program_draft"
+        assert revision.scalar_one() == "0019_model_provider_fk"
 
 
 def test_ingestion_job_lease_migration_preserves_existing_job(
@@ -657,13 +661,28 @@ def test_previous_current_unversioned_schema_upgrades(tmp_path: Path) -> None:
 
     engine = create_engine(postgresql_test_url(tmp_path, "alembic-old-current"))
     SQLModel.metadata.create_all(engine)
+    _seed_legacy_model_config(engine)
     with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE user_custom_model DROP CONSTRAINT fk_custom_model_provider"
+            )
+        )
+        connection.execute(text("DELETE FROM user_model_provider"))
         connection.execute(text('ALTER TABLE "user" DROP COLUMN auth_version'))
         connection.execute(
             text("ALTER TABLE cultivationprogram DROP COLUMN draft_courses")
         )
     assert inspect_schema_state(engine) == "previous_unversioned"
     migrate_to_head(engine)
+    _assert_model_config_owner_delete_action(engine, "CASCADE")
+    with engine.begin() as connection:
+        assert (
+            connection.scalar(text("SELECT enabled FROM user_model_provider")) is False
+        )
+        assert connection.scalar(text("SELECT enabled FROM user_custom_model")) is False
+        connection.execute(text("DELETE FROM user_model_provider"))
+        assert connection.scalar(text("SELECT count(*) FROM user_custom_model")) == 0
     assert inspect_schema_state(engine) == "versioned"
     assert {c["name"] for c in inspect(engine).get_columns("user")} >= {"auth_version"}
     assert {c["name"] for c in inspect(engine).get_columns("cultivationprogram")} >= {

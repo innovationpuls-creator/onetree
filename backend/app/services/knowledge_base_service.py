@@ -1498,10 +1498,32 @@ def create_or_update_knowledge_gap(
     return gap
 
 
+def _resolution_notice(
+    gap: KnowledgeGap, user_uid: str, textbook_id: str
+) -> KnowledgeGapNotice:
+    return KnowledgeGapNotice(
+        notice_id=_new_id("gap-notice"),
+        gap_id=gap.gap_id,
+        user_uid=user_uid,
+        notice_type=_NOTICE_TYPE,
+        title=f"{gap.normalized_topic} 已补齐",
+        body="知识库已发布覆盖该主题的教材。",
+        action_label="重新生成学习路径",
+        action_payload={
+            "action": _NOTICE_ACTION,
+            "learning_topic": gap.normalized_topic,
+            "textbook_id": textbook_id,
+        },
+    )
+
+
 def follow_knowledge_gap(
     session: Session, gap_id: str, user_uid: str
 ) -> KnowledgeGapFollow:
-    if session.get(KnowledgeGap, gap_id) is None:
+    gap = session.get(
+        KnowledgeGap, gap_id, with_for_update=True, populate_existing=True
+    )
+    if gap is None:
         raise ValueError("知识缺口不存在。")
 
     follow_id = session.exec(
@@ -1521,6 +1543,12 @@ def follow_knowledge_gap(
             .where(KnowledgeGap.gap_id == gap_id)
             .values(follow_count=KnowledgeGap.follow_count + 1)
         )
+    if (
+        gap.status == "resolved"
+        and gap.resolved_textbook_id
+        and not _resolved_notice_exists(session, gap_id, user_uid)
+    ):
+        session.add(_resolution_notice(gap, user_uid, gap.resolved_textbook_id))
     follow = session.exec(
         select(KnowledgeGapFollow).where(
             KnowledgeGapFollow.gap_id == gap_id,
@@ -1539,17 +1567,31 @@ def create_gap_resolved_notices_for_textbook(
     if textbook is None or textbook.student_availability_status != "published":
         return []
 
+    candidates = session.exec(
+        select(KnowledgeGap.gap_id, KnowledgeGap.normalized_topic).where(
+            KnowledgeGap.status.in_(_RESOLVABLE_GAP_STATUSES)
+        )
+    ).all()
+    covered = [
+        gap_id
+        for gap_id, topic in candidates
+        if _textbook_covers_topic(textbook, topic)
+    ]
+    if not covered:
+        return []
     gaps = session.exec(
         select(KnowledgeGap)
-        .where(KnowledgeGap.status.in_(_RESOLVABLE_GAP_STATUSES))
+        .where(
+            KnowledgeGap.gap_id.in_(covered),
+            KnowledgeGap.status.in_(_RESOLVABLE_GAP_STATUSES),
+        )
         .order_by(KnowledgeGap.gap_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).all()
     created_notices: list[KnowledgeGapNotice] = []
     now = datetime.now(timezone.utc)
     for gap in gaps:
-        if not _textbook_covers_topic(textbook, gap.normalized_topic):
-            continue
-
         gap.status = "resolved"
         gap.resolved_textbook_id = textbook_id
         gap.resolved_at = now
@@ -1561,20 +1603,7 @@ def create_gap_resolved_notices_for_textbook(
         for follow in follows:
             if _resolved_notice_exists(session, gap.gap_id, follow.user_uid):
                 continue
-            notice = KnowledgeGapNotice(
-                notice_id=_new_id("gap-notice"),
-                gap_id=gap.gap_id,
-                user_uid=follow.user_uid,
-                notice_type=_NOTICE_TYPE,
-                title=f"{gap.normalized_topic} 已补齐",
-                body="知识库已发布覆盖该主题的教材。",
-                action_label="重新生成学习路径",
-                action_payload={
-                    "action": _NOTICE_ACTION,
-                    "learning_topic": gap.normalized_topic,
-                    "textbook_id": textbook_id,
-                },
-            )
+            notice = _resolution_notice(gap, follow.user_uid, textbook_id)
             session.add(notice)
             created_notices.append(notice)
 

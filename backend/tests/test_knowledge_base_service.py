@@ -2102,9 +2102,13 @@ def test_gap_follow_and_resolved_notices_are_idempotent(tmp_path: Path) -> None:
         assert stored_gap.resolved_textbook_id == "textbook-resolved-gap"
         assert stored_gap.resolved_at is not None
 
+        session.add(User(uid="late", username="Late", identifier="late"))
+        session.commit()
+        follow_knowledge_gap(session, gap.gap_id, "late")
+        follow_knowledge_gap(session, gap.gap_id, "late")
         notices = session.exec(select(KnowledgeGapNotice)).all()
-        assert len(notices) == 2
-        assert {notice.user_uid for notice in notices} == {"user-1", "user-2"}
+        assert len(notices) == 3
+        assert {notice.user_uid for notice in notices} == {"user-1", "user-2", "late"}
         for notice in notices:
             assert notice.notice_type == "knowledge_gap_resolved"
             assert notice.read_at is None

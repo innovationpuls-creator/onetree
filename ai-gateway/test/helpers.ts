@@ -89,7 +89,7 @@ export interface FakeBackend extends BackendClient {
 	resource: FakeResources;
 	forest: {
 		material: ForestMaterial;
-		lookups: Array<{ userUid: string; quizId: string | null }>;
+		lookups: Array<{ userUid: string; quizId: string | null; attemptId?: string }>;
 	};
 	report: {
 		summary: string;
@@ -308,8 +308,8 @@ export function fakeBackend(): FakeBackend {
 			if (!first?.html?.includes("section-animation")) return { ok: false, issue: "根节点必须包含 section-animation。" };
 			return { ok: true, value: { section_id: sectionId, animations } };
 		},
-		async getForestMaterial(userUid, _course, _chapter, quizId) {
-			backend.forest.lookups.push({ userUid, quizId });
+		async getForestMaterial(userUid, _course, _chapter, quizId, attemptId) {
+			backend.forest.lookups.push({ userUid, quizId, attemptId });
 			return backend.forest.material;
 		},
 		async getReportContext() {

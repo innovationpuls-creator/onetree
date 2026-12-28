@@ -58,51 +58,64 @@ class TextbookOutline(BaseModel):
 def locate_and_slice_sections(
     markdown_text: str, outline: Dict[str, Any]
 ) -> Dict[str, str]:
-    """Finds the start index of each section heading in the markdown text.
+    """Match only headings accepted by the outline parser, preserving source offsets."""
+    positions: dict[str, list[int]] = {}
+    ends: dict[int, int] = {}
+    chapter_starts: list[int] = []
+    for offset, end, title, _, _, is_chapter, _ in _heading_lines(markdown_text):
+        positions.setdefault(_normalize_heading_text(title), []).append(offset)
+        ends[offset] = end
+        if is_chapter:
+            chapter_starts.append(offset)
 
-    Sorts them by index, and slices the markdown string accordingly.
-    Preserves markdown header symbols (e.g. #, ##) by searching for the start
-    of the line.
-    """
-    sections_content = {}
-    all_titles = []
+    matches = _match_sections(markdown_text, outline, positions, ends)
+    content = {}
+    for i, (section_id, start, heading) in enumerate(matches):
+        end = matches[i + 1][1] if i + 1 < len(matches) else len(markdown_text)
+        next_chapter = bisect_left(chapter_starts, ends[heading])
+        if next_chapter < len(chapter_starts):
+            end = min(end, chapter_starts[next_chapter])
+        body = markdown_text[ends[heading] : end]
+        if any(
+            line.strip()
+            and not re.fullmatch(r"\s*(?:[-*+]\s+)?\[[^]]+\]\([^)]+\)\s*", line)
+            for line in body.splitlines()
+        ):
+            content[section_id] = markdown_text[start:end].strip()
+    return content
 
-    for ch in outline.get("chapters", []):
-        for sec in ch.get("sections", []):
-            all_titles.append((sec["section_id"], sec["title"]))
 
-    found_positions = []
-    line_start_idx = 0
-    heading_positions: dict[str, list[int]] = {}
-    for line in markdown_text.splitlines(keepends=True):
-        stripped = line.strip()
-        if not _looks_like_toc_entry(stripped):
-            normalized = _normalize_heading_text(stripped)
-            heading_positions.setdefault(normalized, []).append(line_start_idx)
-        line_start_idx += len(line)
-
-    search_start_idx = 0
-    for sec_id, title in all_titles:
-        found_start_idx = _next_section_heading_position(
-            heading_positions,
-            title,
-            search_start_idx,
+def _match_sections(
+    markdown_text: str,
+    outline: dict,
+    positions: dict[str, list[int]],
+    ends: dict[int, int],
+) -> list[tuple[str, int, int]]:
+    cursor = 0
+    matches: list[tuple[str, int, int]] = []
+    for chapter in outline.get("chapters", []):
+        chapter_start = _next_section_heading_position(
+            positions, chapter.get("title", ""), cursor
         )
-        if found_start_idx is None:
-            continue
-        found_positions.append((sec_id, title, found_start_idx))
-        search_start_idx = found_start_idx + len(title)
+        if chapter_start is not None:
+            cursor = ends[chapter_start]
+        for section in chapter.get("sections", []):
+            heading = _next_section_heading_position(
+                positions, section["title"], cursor
+            )
+            if heading is None:
+                continue
+            start = heading
+            if (
+                chapter_start is not None
+                and markdown_text[ends[chapter_start] : heading].strip()
+            ):
+                start = chapter_start
+            matches.append((section["section_id"], start, heading))
+            chapter_start = None
+            cursor = ends[heading]
 
-    found_positions.sort(key=lambda x: x[2])
-
-    for i, (sec_id, title, start_idx) in enumerate(found_positions):
-        if i + 1 < len(found_positions):
-            end_idx = found_positions[i + 1][2]
-        else:
-            end_idx = len(markdown_text)
-        sections_content[sec_id] = markdown_text[start_idx:end_idx].strip()
-
-    return sections_content
+    return matches
 
 
 def extract_outline_from_markdown(markdown_text: str) -> Dict[str, Any]:
@@ -118,27 +131,16 @@ def extract_outline_by_heading_rules(markdown_text: str) -> Dict[str, Any]:
     current_chapter: dict[str, Any] | None = None
     section_counts: dict[int, int] = {}
     current_chapter_heading_level = 0
-    heading_pattern = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
-    numbered_chapter_pattern = re.compile(
-        r"^(?:第\s*[一二三四五六七八九十百\d]+\s*[章节篇]|Chapter\s+\d+)\b",
-        re.IGNORECASE,
-    )
-    numeric_chapter_pattern = re.compile(r"^\d+\.?\s+.+")
-    numbered_section_pattern = re.compile(r"^\d+(?:\.\d+)+\s+.+")
-
-    for raw_line in markdown_text.splitlines():
-        line_context = _outline_line_context(
-            raw_line,
-            heading_pattern,
-            numbered_chapter_pattern,
-            numeric_chapter_pattern,
-            numbered_section_pattern,
-        )
-        if line_context is None:
-            continue
-        title, heading_match, heading_level = line_context
-
-        if numbered_section_pattern.match(title):
+    for (
+        _,
+        _,
+        title,
+        heading_match,
+        heading_level,
+        is_chapter,
+        is_section,
+    ) in _heading_lines(markdown_text):
+        if is_section:
             if current_chapter is None:
                 current_chapter = _new_outline_chapter(1, "正文")
                 chapters.append(current_chapter)
@@ -147,13 +149,8 @@ def extract_outline_by_heading_rules(markdown_text: str) -> Dict[str, Any]:
             _append_outline_section(current_chapter, section_counts, title)
             continue
 
-        if _line_starts_chapter(
-            title,
-            heading_match,
-            heading_level,
-            current_chapter,
-            numbered_chapter_pattern,
-            numeric_chapter_pattern,
+        if is_chapter or (
+            heading_match is not None and current_chapter is None and heading_level <= 2
         ):
             chapter_number = len(chapters) + 1
             current_chapter = _new_outline_chapter(chapter_number, title)
@@ -233,21 +230,59 @@ def _append_outline_section(
     )
 
 
-def _line_starts_chapter(
-    title: str,
-    heading_match: re.Match[str] | None,
-    heading_level: int,
-    current_chapter: dict[str, Any] | None,
-    chapter_pattern: re.Pattern[str],
-    numeric_chapter_pattern: re.Pattern[str],
-) -> bool:
-    return bool(
-        chapter_pattern.match(title)
-        or numeric_chapter_pattern.match(title)
-        or (
-            heading_match is not None and current_chapter is None and heading_level <= 2
-        )
+def _heading_lines(markdown_text: str):
+    heading_pattern = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+    numbered_chapter_pattern = re.compile(
+        r"^(?:第\s*[一二三四五六七八九十百\d]+\s*[章节篇]|Chapter\s+\d+)\b",
+        re.IGNORECASE,
     )
+    numeric_chapter_pattern = re.compile(r"^\d+\.?\s+.+")
+    numbered_section_pattern = re.compile(r"^\d+(?:\.\d+)+\s+.+")
+
+    # Plain text chapter labels ("1. Arrays") look like Markdown list items.
+    # Require a matching first subsection before accepting a standalone label.
+    pending_chapter = None
+    in_list = False
+    end = 0
+    for raw_line in markdown_text.splitlines(keepends=True):
+        start = end
+        end += len(raw_line)
+        line_context = _outline_line_context(
+            raw_line,
+            heading_pattern,
+            numbered_chapter_pattern,
+            numeric_chapter_pattern,
+            numbered_section_pattern,
+        )
+        if line_context is None:
+            in_list = False
+            continue
+        title, heading_match, heading_level = line_context
+        if heading_match is None and re.match(r"^\d+\.\s", title):
+            pending_chapter = None if in_list else (start, end, title)
+            in_list = True
+            continue
+        if pending_chapter is not None:
+            chapter_start, chapter_end, label = pending_chapter
+            first_section = re.match(r"^(\d+)\.1\s+.+", title)
+            if first_section and first_section[1] == label.split(".", 1)[0]:
+                yield chapter_start, chapter_end, label, None, 0, True, False
+            pending_chapter = None
+        in_list = False
+
+        is_chapter = bool(
+            numbered_chapter_pattern.match(title)
+            or numeric_chapter_pattern.match(title)
+        )
+        yield (
+            start,
+            end,
+            title,
+            heading_match,
+            heading_level,
+            is_chapter,
+            bool(numbered_section_pattern.match(title)),
+        )
 
 
 def _looks_like_toc_entry(line: str) -> bool:

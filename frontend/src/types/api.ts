@@ -451,7 +451,7 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
-	"/api/admin/data/cohorts/{school}/{major}/{class_name}/program": {
+	"/api/admin/data/programs/{program_id}": {
 		parameters: {
 			query?: never;
 			header?: never;
@@ -461,8 +461,8 @@ export interface paths {
 		get?: never;
 		put?: never;
 		post?: never;
-		/** Delete Cohort Program */
-		delete: operations["delete_cohort_program_api_admin_data_cohorts__school___major___class_name__program_delete"];
+		/** Delete Data Program */
+		delete: operations["delete_data_program_api_admin_data_programs__program_id__delete"];
 		options?: never;
 		head?: never;
 		patch?: never;
@@ -1337,6 +1337,20 @@ export interface components {
 			 */
 			has_image: boolean;
 		};
+		/** CultivationProgramPublishRequest */
+		CultivationProgramPublishRequest: {
+			expected_version?: components["schemas"]["ProgramVersion"] | null;
+			/** Courses */
+			courses: {
+				[key: string]: unknown;
+			}[];
+			/** School */
+			school?: string | null;
+			/** Major */
+			major?: string | null;
+			/** Class Name */
+			class_name?: string | null;
+		};
 		/** CultivationProgramRead */
 		CultivationProgramRead: {
 			/** Program Id */
@@ -1367,6 +1381,7 @@ export interface components {
 		};
 		/** CultivationProgramSaveRequest */
 		CultivationProgramSaveRequest: {
+			expected_version?: components["schemas"]["ProgramVersion"] | null;
 			/** Courses */
 			courses?: {
 				[key: string]: unknown;
@@ -1475,6 +1490,8 @@ export interface components {
 			admin_count: number;
 			/** Has Program */
 			has_program: boolean;
+			/** Program Id */
+			program_id?: string | null;
 			/** Program Admin Name */
 			program_admin_name?: string | null;
 			/** Program Updated At */
@@ -2325,6 +2342,16 @@ export interface components {
 		ProfileGradeUpdateRequest: {
 			/** Current Grade */
 			current_grade: string;
+		};
+		/** ProgramVersion */
+		ProgramVersion: {
+			/** Program Id */
+			program_id: string;
+			/**
+			 * Updated At
+			 * Format: date-time
+			 */
+			updated_at: string;
 		};
 		/** ProviderUpsert */
 		ProviderUpsert: {
@@ -3658,7 +3685,9 @@ export interface operations {
 	};
 	read_program_api_admin_program_get: {
 		parameters: {
-			query?: never;
+			query?: {
+				program_id?: string | null;
+			};
 			header?: never;
 			path?: never;
 			cookie?: never;
@@ -3674,6 +3703,15 @@ export interface operations {
 					"application/json":
 						| components["schemas"]["CultivationProgramRead"]
 						| null;
+				};
+			};
+			/** @description Validation Error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["HTTPValidationError"];
 				};
 			};
 		};
@@ -3720,7 +3758,7 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				"application/json": components["schemas"]["CultivationProgramSaveRequest"];
+				"application/json": components["schemas"]["CultivationProgramPublishRequest"];
 			};
 		};
 		responses: {
@@ -3864,14 +3902,14 @@ export interface operations {
 			};
 		};
 	};
-	delete_cohort_program_api_admin_data_cohorts__school___major___class_name__program_delete: {
+	delete_data_program_api_admin_data_programs__program_id__delete: {
 		parameters: {
-			query?: never;
+			query: {
+				expected_updated_at: string;
+			};
 			header?: never;
 			path: {
-				school: string;
-				major: string;
-				class_name: string;
+				program_id: string;
 			};
 			cookie?: never;
 		};

@@ -1,4 +1,5 @@
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -184,6 +185,72 @@ function renderPage(api: AdminKnowledgeBaseApi) {
 }
 
 describe("AdminKnowledgeBasePage", () => {
+	it.each([
+		"unmount while waiting",
+		"identity switch while request is in flight",
+	])("stops ingestion polling on %s", async (mode) => {
+		stubAuth();
+		let finishPoll!: (job: typeof completedJob) => void;
+		const api = {
+			listSources: vi.fn().mockResolvedValue([source]),
+			listTextbooks: vi.fn().mockResolvedValue([textbook]),
+			listGaps: vi.fn().mockResolvedValue([]),
+			listTextbookSections: vi.fn().mockResolvedValue([]),
+			runAgent: vi.fn().mockResolvedValue({
+				reply_text: "来源",
+				source_results: [sourceResult],
+			}),
+			confirmSourceResult: vi
+				.fn()
+				.mockResolvedValue({ textbook, job: queuedJob }),
+			getIngestionJob: vi.fn(
+				() =>
+					new Promise<typeof completedJob>((resolve) => {
+						finishPoll = resolve;
+					}),
+			),
+		} as unknown as AdminKnowledgeBaseApi;
+		const view = renderPage(api);
+		fireEvent.change(await screen.findByLabelText("消息"), {
+			target: { value: "查找教材" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "发送" }));
+		const confirm = await screen.findAllByRole("button", {
+			name: "确认解析 Open Data Structures",
+		});
+		fireEvent.change(screen.getByLabelText("准入来源 Open Data Structures"), {
+			target: { value: "source-1" },
+		});
+		fireEvent.click(confirm[0]);
+		await waitFor(() => expect(api.confirmSourceResult).toHaveBeenCalled());
+		if (mode === "unmount while waiting") {
+			view.unmount();
+			await new Promise((resolve) => setTimeout(resolve, 2100));
+			expect(api.getIngestionJob).not.toHaveBeenCalled();
+			return;
+		}
+		await waitFor(() => expect(api.getIngestionJob).toHaveBeenCalled(), {
+			timeout: 4000,
+		});
+		const signal = vi.mocked(api.getIngestionJob).mock.calls[0][2];
+		act(() =>
+			window.dispatchEvent(
+				new StorageEvent("storage", {
+					key: "mutiagent-auth",
+					newValue: JSON.stringify({
+						token: "token-2",
+						user: { ...adminAccount, uid: "admin-2" },
+					}),
+				}),
+			),
+		);
+		expect(signal?.aborted).toBe(true);
+		const callsAfterSwitch = vi.mocked(api.listSources).mock.calls.length;
+		await act(async () => finishPoll(completedJob));
+		expect(api.listSources).toHaveBeenCalledTimes(callsAfterSwitch);
+		expect(screen.queryByText("教材整理失败")).toBeNull();
+	});
+
 	it("renders the agent workbench and sends the message to the backend agent", async () => {
 		stubAuth();
 		const api: AdminKnowledgeBaseApi = {
@@ -304,7 +371,11 @@ describe("AdminKnowledgeBasePage", () => {
 		expect(api.runIngestionJob).not.toHaveBeenCalled();
 		await waitFor(
 			() => {
-				expect(api.getIngestionJob).toHaveBeenCalledWith("token-1", "job-1");
+				expect(api.getIngestionJob).toHaveBeenCalledWith(
+					"token-1",
+					"job-1",
+					expect.any(AbortSignal),
+				);
 			},
 			{ timeout: 4_000 },
 		);

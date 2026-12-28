@@ -203,7 +203,7 @@ def upsert_provider(
 
 
 def delete_provider(session: Session, user_uid: str, provider_id: str) -> bool:
-    row = _get_provider(session, user_uid, provider_id)
+    row = _get_provider(session, user_uid, provider_id, for_update=True)
     if row is None:
         return False
     for model in session.exec(
@@ -242,7 +242,7 @@ def custom_model_view(row: UserCustomModel) -> CustomModelView:
 def upsert_custom_model(
     session: Session, user_uid: str, payload: CustomModelUpsert
 ) -> UserCustomModel:
-    provider = _get_provider(session, user_uid, payload.provider_id)
+    provider = _get_provider(session, user_uid, payload.provider_id, for_update=True)
     if provider is None:
         raise ModelConfigError(404, "请先创建对应的 Provider")
     if provider.is_builtin:
@@ -377,6 +377,8 @@ def _resolve_capabilities(
         else:
             unknown.append(ref)
     if unknown:
+        # Release the read transaction while the gateway resolves built-ins.
+        session.close()
         try:
             builtin = gateway.get_builtin_capabilities(
                 [ref.model_dump() for ref in unknown]

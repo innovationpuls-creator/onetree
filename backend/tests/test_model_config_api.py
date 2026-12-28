@@ -526,3 +526,30 @@ def test_custom_provider_origin_change_clears_credentials(ctx) -> None:
     assert second.json()["headers"] == {}
     switched = client.put(path, headers=headers, json={"is_builtin": True})
     assert switched.status_code == 422
+
+
+def test_gateway_calls_hold_no_database_connection(ctx, monkeypatch):
+    from app.database import get_engine
+
+    client, headers, gateway, _ = ctx
+    pool = get_engine().pool
+    observed = []
+
+    def observe(method):
+        def checked(*args):
+            observed.append(pool.checkedout())
+            return method(*args)
+
+        return checked
+
+    for method in ["get_builtin_capabilities", "invalidate_user_model_config"]:
+        monkeypatch.setattr(gateway, method, observe(getattr(gateway, method)))
+    response = client.put(
+        "/api/model-config/preferences",
+        headers=headers,
+        json=_prefs(
+            default_vision_model_ref={"provider_id": "openai", "model_id": "gpt-vision"}
+        ),
+    )
+    assert response.status_code == 200
+    assert observed == [0, 0]

@@ -314,6 +314,10 @@ def test_clearing_learning_data_preserves_owned_cultivation_program(
         assert preserved.class_name == "一班"
 
 
+def _version(program: dict) -> dict:
+    return {key: program[key] for key in ("program_id", "updated_at")}
+
+
 def test_published_program_keeps_snapshot_until_next_publish(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -331,7 +335,14 @@ def test_published_program_keeps_snapshot_until_next_publish(
     )
     assert (
         client.put(
-            "/api/admin/program", headers=headers, json={"courses": draft}
+            "/api/admin/program",
+            headers=headers,
+            json={
+                "courses": draft,
+                "expected_version": _version(
+                    client.get("/api/admin/program", headers=headers).json()
+                ),
+            },
         ).status_code
         == 200
     )
@@ -344,7 +355,14 @@ def test_published_program_keeps_snapshot_until_next_publish(
     )
     assert (
         client.post(
-            "/api/admin/program/publish", headers=headers, json={"courses": draft}
+            "/api/admin/program/publish",
+            headers=headers,
+            json={
+                "courses": draft,
+                "expected_version": _version(
+                    client.get("/api/admin/program", headers=headers).json()
+                ),
+            },
         ).status_code
         == 200
     )
@@ -354,3 +372,132 @@ def test_published_program_keeps_snapshot_until_next_publish(
         ]
         == draft
     )
+
+
+def test_publish_requires_valid_courses_and_reads_only_own_program_by_id(
+    tmp_path, monkeypatch
+):
+    client = make_client(tmp_path, monkeypatch)
+    owner = auth_header(register(client, "multi@example.com", "admin"))
+    other = auth_header(register(client, "another@example.com", "admin"))
+    url = "/api/admin/program"
+    first = client.post(
+        url + "/publish", headers=owner, json={"courses": course_payload()}
+    ).json()
+    second = client.post(
+        url + "/publish",
+        headers=owner,
+        json={"courses": course_payload(), "class_name": "二班"},
+    ).json()
+    assert client.get(url, headers=owner).json()["program_id"] == second["program_id"]
+    for body in (
+        {},
+        {"courses": []},
+        {"courses": [{}]},
+        {"courses": course_payload() * 2},
+    ):
+        assert (
+            client.post(url + "/publish", headers=owner, json=body).status_code == 422
+        )
+    params = {"program_id": first["program_id"]}
+    assert client.get(url, headers=owner, params=params).json() == first
+    assert client.get(url, headers=other, params=params).json() is None
+
+
+def test_concurrent_publication_returns_conflict(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import event
+
+    from app.database import get_engine
+
+    client = make_client(tmp_path, monkeypatch)
+    admins = [
+        auth_header(register(client, f"publisher{i}@example.com", "admin"))
+        for i in range(2)
+    ]
+    barrier = Barrier(2)
+    engine = get_engine()
+
+    def align_inserts(conn, cursor, statement, params, context, many):
+        if statement.startswith("INSERT INTO cultivationprogram "):
+            barrier.wait(timeout=10)
+
+    def publish(headers):
+        return client.post(
+            "/api/admin/program/publish",
+            headers=headers,
+            json={"courses": course_payload()},
+        ).status_code
+
+    event.listen(engine, "before_cursor_execute", align_inserts)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert sorted(workers.map(publish, admins)) == [200, 409]
+    finally:
+        event.remove(engine, "before_cursor_execute", align_inserts)
+
+
+def test_only_one_writer_can_use_a_program_version(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = make_client(tmp_path, monkeypatch)
+    headers = auth_header(register(client, "editor@example.com", "admin"))
+    url = "/api/admin/program"
+    body = {"courses": course_payload()}
+    initial = client.put(url, headers=headers, json=body).json()
+    assert client.put(url, headers=headers, json=body).status_code == 409
+    body["expected_version"] = _version(initial)
+
+    def publish(title):
+        courses = [{**course_payload()[0], "course_or_chapter_theme": title}]
+        return client.post(
+            url + "/publish", headers=headers, json={**body, "courses": courses}
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = list(workers.map(publish, ["高数", "物理"]))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    winner = next(r.json() for r in responses if r.status_code == 200)
+    assert winner["updated_at"] != initial["updated_at"]
+    assert client.put(url, headers=headers, json=body).status_code == 409
+    assert client.get(url, headers=headers).json() == winner
+    cohort = client.get("/api/admin/data/cohorts", headers=headers).json()[0]
+    assert cohort["program_id"] == winner["program_id"]
+    assert cohort["program_updated_at"] == winner["updated_at"]
+
+
+def test_delete_program_without_accounts_requires_current_id_and_timestamp(
+    tmp_path, monkeypatch
+):
+    client = make_client(tmp_path, monkeypatch)
+    headers = auth_header(register(client, "delete@example.com", "admin"))
+    url = "/api/admin/program"
+    body = {"courses": course_payload(), "class_name": "一班/二班"}
+    initial = client.put(url, headers=headers, json=body).json()
+    delete_url = "/api/admin/data/programs/" + initial["program_id"]
+    updated = client.post(
+        url + "/publish",
+        headers=headers,
+        json={**body, "expected_version": _version(initial)},
+    ).json()
+    assert updated in client.get("/api/admin/data/programs", headers=headers).json()
+    assert client.delete(delete_url, headers=headers).status_code == 422
+
+    def remove(program):
+        return client.delete(
+            delete_url,
+            headers=headers,
+            params={"expected_updated_at": program["updated_at"]},
+        ).status_code
+
+    assert remove(initial) == 409
+    assert remove(updated) == 204
+    stale = {**body, "expected_version": _version(updated)}
+    assert client.post(url + "/publish", headers=headers, json=stale).status_code == 409
+    replacement = client.put(url, headers=headers, json=body).json()
+    assert remove(updated) == 409
+    stale["expected_version"]["updated_at"] = replacement["updated_at"]
+    assert client.put(url, headers=headers, json=stale).status_code == 409
+    assert client.get(url, headers=headers).json() == replacement

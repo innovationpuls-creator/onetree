@@ -9,6 +9,7 @@ import {
 } from "../../api/admin";
 import { Button } from "../../components/ui/Button";
 import { useAuth } from "../../contexts/AuthContext";
+import { validateIdentifier } from "../../lib/identifier";
 import type { AuthRole, AuthUser } from "../../types/auth";
 import { type AccountDraft, AccountDrawer } from "./components/AccountDrawer";
 import { AccountTable } from "./components/AccountTable";
@@ -170,9 +171,16 @@ export function AdminAccountsPage({
 		if (!token) return;
 		const username = draft.username.trim();
 		const identifier = draft.identifier.trim();
-		const password = draft.password.trim();
+		const password = draft.password;
 		if (!username || !identifier) {
 			setError("用户名和登录标识不能为空");
+			return;
+		}
+		if (
+			(editorMode === "create" || identifier !== editingAccount?.identifier) &&
+			validateIdentifier(identifier, "register")
+		) {
+			setError("请输入有效的邮箱或手机号（手机号使用 ASCII 数字）");
 			return;
 		}
 		const school = draft.school.trim();
@@ -377,7 +385,7 @@ export function AdminAccountsPage({
 
 	const saveResetPassword = async () => {
 		if (!token || !resetTarget) return;
-		const password = resetPassword.trim();
+		const password = resetPassword;
 		if (!password) {
 			setError("重置密码不能为空");
 			return;

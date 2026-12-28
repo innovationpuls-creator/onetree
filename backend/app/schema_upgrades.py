@@ -28,6 +28,7 @@ from app.models import (
     UserYearLearningPath,
     WorkerHeartbeat,
 )
+from migrations.custom_model_provider import ensure_custom_model_provider
 from migrations.knowledge_gap_owners import ensure_knowledge_gap_owner_fks
 from migrations.model_config_owner_fks import set_model_config_owner_delete_action
 
@@ -101,6 +102,7 @@ def run_schema_upgrades(engine: Engine) -> None:
             _drop_removed_agent_conversation_table(connection, inspector)
             _drop_removed_textbook_embedding_column(connection, inspector)
             set_model_config_owner_delete_action(connection, "CASCADE")
+            ensure_custom_model_provider(connection)
             ensure_knowledge_gap_owner_fks(connection, inspector)
         finally:
             event.remove(connection, "after_cursor_execute", invalidate_after_ddl)

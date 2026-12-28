@@ -19,6 +19,7 @@ import type { AuthUser } from "../../types/auth";
 import {
 	type DataDeleteTarget,
 	DeleteConfirmModal,
+	type ProgramDeleteTarget,
 } from "./components/DeleteConfirmModal";
 import "./admin.css";
 
@@ -203,12 +204,15 @@ export function AdminDataPage({
 		}
 	};
 
-	const deleteProgram = async (cohort: DataCohort) => {
+	const deleteProgram = async (program: ProgramDeleteTarget) => {
 		if (!token) return;
 		setBusy(true);
 		setError(null);
 		try {
-			await adminDataApi.deleteCohortProgram(token, cohort);
+			await adminDataApi.deleteProgram(token, {
+				program_id: program.program_id,
+				updated_at: program.updated_at,
+			});
 			await loadData();
 		} catch (dataError) {
 			setError(
@@ -227,7 +231,7 @@ export function AdminDataPage({
 			return;
 		}
 		if (deleteTarget.type === "program") {
-			await deleteProgram(deleteTarget.cohort);
+			await deleteProgram(deleteTarget.program);
 		}
 	};
 
@@ -280,13 +284,27 @@ export function AdminDataPage({
 				<CohortPanel
 					cohorts={filteredCohorts}
 					busy={busy}
-					onDeleteProgram={(cohort) =>
-						setDeleteTarget({ type: "program", cohort })
-					}
+					onDeleteProgram={(cohort) => {
+						if (cohort.program_id && cohort.program_updated_at)
+							setDeleteTarget({
+								type: "program",
+								program: {
+									...cohort,
+									program_id: cohort.program_id,
+									updated_at: cohort.program_updated_at,
+								},
+							});
+					}}
 				/>
 			) : null}
 			{activeTab === "programs" ? (
-				<ProgramPanel programs={filteredPrograms} />
+				<ProgramPanel
+					programs={filteredPrograms}
+					busy={busy}
+					onDeleteProgram={(program) =>
+						setDeleteTarget({ type: "program", program })
+					}
+				/>
 			) : null}
 			{activeTab === "learning" || activeTab === "sessions" ? (
 				<LearningDataPanel
@@ -435,7 +453,7 @@ function CohortPanel({
 					<Button
 						variant="danger"
 						size="sm"
-						disabled={busy || !cohort.has_program}
+						disabled={busy || !cohort.program_id || !cohort.program_updated_at}
 						onClick={() => onDeleteProgram(cohort)}
 					>
 						删除方案
@@ -446,7 +464,15 @@ function CohortPanel({
 	);
 }
 
-function ProgramPanel({ programs }: { programs: CultivationProgram[] }) {
+function ProgramPanel({
+	programs,
+	busy,
+	onDeleteProgram,
+}: {
+	programs: CultivationProgram[];
+	busy: boolean;
+	onDeleteProgram(program: CultivationProgram): void;
+}) {
 	return (
 		<section className="data-table admin-data-table" aria-label="人培方案列表">
 			<div className="data-table-row admin-data-row data-table-head">
@@ -456,6 +482,7 @@ function ProgramPanel({ programs }: { programs: CultivationProgram[] }) {
 				<span>发布人</span>
 				<span>课程数</span>
 				<span>发布时间</span>
+				<span>操作</span>
 			</div>
 			{programs.map((program) => (
 				<div className="data-table-row admin-data-row" key={program.program_id}>
@@ -469,6 +496,14 @@ function ProgramPanel({ programs }: { programs: CultivationProgram[] }) {
 							? new Date(program.published_at).toLocaleString("zh-CN")
 							: "未发布"}
 					</span>
+					<Button
+						variant="danger"
+						size="sm"
+						disabled={busy}
+						onClick={() => onDeleteProgram(program)}
+					>
+						删除方案
+					</Button>
 				</div>
 			))}
 		</section>

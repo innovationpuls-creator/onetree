@@ -568,3 +568,16 @@ def test_legacy_multi_year_row_keeps_other_years(ctx) -> None:
             "year_4",
         }
         assert all(set(r.path_data["grade_plans"]) == {r.grade_year} for r in rows)
+
+
+def test_save_rechecks_newly_unpublished_textbook(ctx):
+    client, engine = ctx
+    intake = _confirmed_intake()
+    path = _assemble(client, intake, _plan_for(intake)).json()["path_data"]
+    with Session(engine) as session:
+        book = session.get(Textbook, intake["courses"][0]["source_textbook_id"])
+        book.student_availability_status = "unpublished"
+        session.commit()
+    response = _put_path(client, intake, path)
+    assert response.status_code == 422
+    assert "未发布" in response.text

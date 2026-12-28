@@ -28,9 +28,12 @@ _IMAGE_SIGNATURES = {
 }
 
 
-def _validate_identifier(value: str) -> str:
+def validate_account_identifier(value: str, *, legacy: bool = False) -> str:
     trimmed = value.strip()
-    if _EMAIL_RE.match(trimmed) or _PHONE_RE.match(trimmed):
+    if _EMAIL_RE.match(trimmed) or (
+        _PHONE_RE.match(trimmed)
+        and (legacy or all(c.isascii() or c.isspace() for c in trimmed))
+    ):
         return trimmed
     raise ValueError(_IDENTIFIER_EXPLAIN)
 
@@ -95,7 +98,7 @@ class LoginRequest(BaseModel):
     @field_validator("account")
     @classmethod
     def validate_account(cls, v: str) -> str:
-        return _validate_identifier(v)
+        return validate_account_identifier(v, legacy=True)
 
     @field_validator("password")
     @classmethod
@@ -117,7 +120,7 @@ class RegisterRequest(BaseModel):
     @field_validator("identifier")
     @classmethod
     def validate_identifier(cls, v: str) -> str:
-        return _validate_identifier(v)
+        return validate_account_identifier(v)
 
     @field_validator("username", "school", "major", "class_name")
     @classmethod
@@ -178,7 +181,7 @@ class AdminAccountCreateRequest(BaseModel):
     @field_validator("identifier")
     @classmethod
     def validate_identifier(cls, v: str) -> str:
-        return _validate_identifier(v)
+        return validate_account_identifier(v)
 
     @field_validator("username", "school", "major", "class_name")
     @classmethod
@@ -209,7 +212,8 @@ class AdminAccountUpdateRequest(BaseModel):
     @field_validator("identifier")
     @classmethod
     def validate_identifier(cls, v: str) -> str:
-        return _validate_identifier(v)
+        # The service checks changed identifiers against the new-account rules.
+        return validate_account_identifier(v, legacy=True)
 
     @field_validator("username", "school", "major", "class_name")
     @classmethod
@@ -280,11 +284,39 @@ class CultivationProgramRead(BaseModel):
     updated_at: datetime
 
 
+class ProgramVersion(BaseModel):
+    program_id: str = Field(min_length=1, max_length=64)
+    updated_at: datetime
+
+
 class CultivationProgramSaveRequest(BaseModel):
+    expected_version: ProgramVersion | None = None
     courses: list[dict] = Field(default_factory=list)
     school: str | None = Field(default=None, max_length=128)
     major: str | None = Field(default=None, max_length=128)
     class_name: str | None = Field(default=None, max_length=128)
+
+
+class CultivationProgramPublishRequest(CultivationProgramSaveRequest):
+    courses: list[dict] = Field(min_length=1)
+
+    @field_validator("courses")
+    @classmethod
+    def validate_courses(cls, courses: list[dict]) -> list[dict]:
+        ids: set[str] = set()
+        for course in courses:
+            node_id = course.get("course_node_id")
+            title = course.get("course_or_chapter_theme")
+            if (
+                not isinstance(node_id, str)
+                or not node_id.strip()
+                or node_id.strip() in ids
+            ):
+                raise ValueError("课程 ID 不能为空或重复")
+            if not isinstance(title, str) or not title.strip():
+                raise ValueError("课程名称不能为空")
+            ids.add(node_id.strip())
+        return courses
 
 
 class DataOverviewResponse(BaseModel):
@@ -301,6 +333,7 @@ class DataCohortRead(BaseModel):
     student_count: int
     admin_count: int
     has_program: bool
+    program_id: str | None = None
     program_admin_name: str | None = None
     program_updated_at: datetime | None = None
 

@@ -1,5 +1,5 @@
 import type { AuthUser } from "../types/auth";
-import type { CultivationProgram } from "./adminProgram";
+import type { CultivationProgram, ProgramVersion } from "./adminProgram";
 import {
 	API_BASE_URL,
 	authenticatedFetch,
@@ -21,6 +21,7 @@ export interface DataCohort {
 	student_count: number;
 	admin_count: number;
 	has_program: boolean;
+	program_id: string | null;
 	program_admin_name: string | null;
 	program_updated_at: string | null;
 }
@@ -95,16 +96,16 @@ export const adminDataApi = {
 			},
 		);
 	},
-	deleteCohortProgram(
-		token: string,
-		cohort: Pick<DataCohort, "school" | "major" | "class_name">,
-	) {
-		const school = encodeURIComponent(cohort.school);
-		const major = encodeURIComponent(cohort.major);
-		const className = encodeURIComponent(cohort.class_name);
+	deleteProgram(token: string, program: ProgramVersion) {
+		const params = new URLSearchParams({
+			expected_updated_at: program.updated_at,
+		});
 		return requestAdminData<void>(
 			token,
-			`/api/admin/data/cohorts/${school}/${major}/${className}/program`,
+			"/api/admin/data/programs/" +
+				encodeURIComponent(program.program_id) +
+				"?" +
+				params,
 			{
 				method: "DELETE",
 			},

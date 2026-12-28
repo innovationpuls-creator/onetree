@@ -227,6 +227,78 @@ function mockRetakeSubmission(attempt = oldAttempt) {
 }
 
 describe("ForestQuizPage", () => {
+	it("uses the exact graded attempt until answers change, including restored drafts", async () => {
+		const quiz: ForestQuiz = {
+			...newQuiz,
+			quiz_id: "quiz_tutor_edited_draft",
+			questions: [
+				{
+					...newQuiz.questions[0],
+					type: "short_answer",
+					options: [],
+					prompt: "解释答案",
+				},
+			],
+		};
+		const attempt = {
+			...oldAttempt,
+			quiz_id: quiz.quiz_id,
+			quiz_version: quiz.quiz_version,
+			answers: { q2: "已批改答案" },
+		};
+		fetchForestQuizSessionMock.mockResolvedValue(
+			forestSession({ quiz, latest_attempt: attempt }),
+		);
+		streamForestAiMock.mockImplementation(
+			async (_token, _context, _message, onEvent) => {
+				onEvent({ event: "forest_ai_completed" });
+			},
+		);
+		const view = renderForest();
+		const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+			name: "简答答案",
+		});
+		await waitFor(() => expect(answer.value).toBe("已批改答案"));
+		const ask = () => {
+			fireEvent.change(screen.getByPlaceholderText("向 AI 助教追问…"), {
+				target: { value: "请解释" },
+			});
+			fireEvent.click(screen.getByRole("button", { name: "发送" }));
+		};
+		ask();
+		await waitFor(() => expect(streamForestAiMock).toHaveBeenCalledTimes(1));
+		expect(streamForestAiMock.mock.calls[0][1]).toMatchObject({
+			quiz_id: quiz.quiz_id,
+			attempt_id: attempt.attempt_id,
+			grading_result: attempt.grading_result,
+		});
+		fireEvent.change(answer, { target: { value: "修改后的草稿" } });
+		ask();
+		await waitFor(() => expect(streamForestAiMock).toHaveBeenCalledTimes(2));
+		expect(streamForestAiMock.mock.calls[1][1]).toMatchObject({
+			quiz_id: null,
+			answer: "修改后的草稿",
+			grading_result: null,
+		});
+		expect(streamForestAiMock.mock.calls[1][1]).not.toHaveProperty(
+			"attempt_id",
+		);
+		await screen.findByText(/已保存到本机/);
+		view.unmount();
+		renderForest();
+		const restored = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+			name: "简答答案",
+		});
+		await waitFor(() => expect(restored.value).toBe("修改后的草稿"));
+		ask();
+		await waitFor(() => expect(streamForestAiMock).toHaveBeenCalledTimes(3));
+		expect(streamForestAiMock.mock.calls[2][1]).toMatchObject({
+			quiz_id: null,
+			answer: "修改后的草稿",
+			grading_result: null,
+		});
+	});
+
 	it("没带章节时回到章节测验目录并选中这门课", async () => {
 		renderForest("/forest/year_3_course_2");
 
@@ -234,6 +306,46 @@ describe("ForestQuizPage", () => {
 			"?course=year_3_course_2",
 		);
 		expect(fetchForestQuizSessionMock).not.toHaveBeenCalled();
+	});
+
+	it("aborts the tutor on question switch and ignores late events and errors", async () => {
+		fetchForestQuizSessionMock.mockResolvedValue(
+			forestSession({
+				quiz: {
+					...oldQuiz,
+					quiz_id: "quiz_abort_test",
+					quiz_version: "c".repeat(64),
+				},
+			}),
+		);
+		let rejectOld!: (reason: Error) => void;
+		streamForestAiMock.mockImplementation(
+			() =>
+				new Promise((_, reject) => {
+					rejectOld = reject;
+				}),
+		);
+		const view = renderForest();
+		const input = await screen.findByPlaceholderText("向 AI 助教追问…");
+		fireEvent.change(input, { target: { value: "第一题提示" } });
+		fireEvent.click(screen.getByRole("button", { name: "发送" }));
+		const call = streamForestAiMock.mock.calls[0];
+		const signal = call[5] as AbortSignal;
+		fireEvent.click(screen.getByRole("button", { name: "2" }));
+		expect(signal.aborted).toBe(true);
+		await act(async () => {
+			call[3]({ event: "forest_error", message: "旧错误" });
+			rejectOld(new Error("旧请求失败"));
+		});
+		expect(screen.queryByText("旧错误")).toBeNull();
+		expect(screen.queryByText("旧请求失败")).toBeNull();
+		fireEvent.change(screen.getByPlaceholderText("向 AI 助教追问…"), {
+			target: { value: "第二题提示" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "发送" }));
+		const nextSignal = streamForestAiMock.mock.calls[1][5] as AbortSignal;
+		view.unmount();
+		expect(nextSignal.aborted).toBe(true);
 	});
 
 	it("generates quiz, submits answers, and streams Forest AI analysis", async () => {
@@ -349,6 +461,7 @@ describe("ForestQuizPage", () => {
 		expect(message).toContain("判题结果");
 		expect(context).toMatchObject({
 			quiz_id: "quiz_1",
+			attempt_id: "attempt_1",
 			question_id: "q1",
 			answer: "A",
 			grading_result: { score: 72, summary: "已经通过。" },
@@ -423,6 +536,7 @@ describe("ForestQuizPage", () => {
 			"请给我一个提示",
 			expect.any(Function),
 			null,
+			expect.any(AbortSignal),
 		);
 	});
 
@@ -503,6 +617,7 @@ describe("ForestQuizPage", () => {
 				"为什么这里的A是正确答案？",
 				expect.any(Function),
 				"data:image/png;base64,drawingdata",
+				expect.any(AbortSignal),
 			);
 		});
 

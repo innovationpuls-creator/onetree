@@ -249,6 +249,7 @@ def test_internal_material_carries_the_latest_graded_attempt(tmp_path: Path) -> 
     from sqlalchemy import create_engine
 
     from app.models import ChapterQuizAttempt
+    from app.services.forest_progress_service import quiz_version
 
     client, uid, url = _client(tmp_path, "forest-gw-material-attempt")
     path = "/internal/forest/chapters/year_3_course_2/1/material"
@@ -265,10 +266,10 @@ def test_internal_material_carries_the_latest_graded_attempt(tmp_path: Path) -> 
         )
         session.commit()
 
-    def read(quiz_id: str, chapter: str = "1") -> dict:
+    def read(quiz_id: str, chapter: str = "1", **params) -> dict:
         response = client.get(
             path.replace("/1/", f"/{chapter}/"),
-            params={"user_uid": uid, "quiz_id": quiz_id},
+            params={"user_uid": uid, "quiz_id": quiz_id, **params},
             headers=INTERNAL,
         )
         assert response.status_code == 200, response.text
@@ -287,6 +288,7 @@ def test_internal_material_carries_the_latest_graded_attempt(tmp_path: Path) -> 
                 ChapterQuizAttempt(
                     attempt_id=attempt_id,
                     quiz_id="quiz-m",
+                    quiz_version=quiz_version(GOOD),
                     user_uid=uid,
                     answers={"q1": "B", "q3": image},
                     score=score,
@@ -303,6 +305,8 @@ def test_internal_material_carries_the_latest_graded_attempt(tmp_path: Path) -> 
             )
         session.commit()
 
+    assert read("quiz-m", attempt_id="old")["attempt"]["score"] == 20
+    assert read("quiz-m", attempt_id="unknown")["attempt"] is None
     after = read("quiz-m")
     assert after["submitted"] is True
     assert after["questions"][0]["correct_option_id"] == "A"

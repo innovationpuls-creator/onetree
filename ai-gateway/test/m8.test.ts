@@ -236,7 +236,8 @@ describe("AC-3 Forest AI", () => {
 
 		h.backend.forest.material.submitted = true;
 		h.primary.queue.push({ text: "完整解析如下" });
-		await forestAsk(CHAT_USER, "解析一下错题");
+		await forestAsk(CHAT_USER, "解析一下错题", { attempt_id: "selected" });
+		expect(h.backend.forest.lookups[1]?.attemptId).toBe("selected");
 		const after = String(h.primary.requests[1]!.body.messages[0].content);
 		expect(after).toContain("完整解析");
 		expect(after).not.toContain("苏格拉底");

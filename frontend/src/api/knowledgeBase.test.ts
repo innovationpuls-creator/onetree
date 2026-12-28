@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	adminKnowledgeBaseApi,
 	fetchKnowledgeGapNotices,
 	type KnowledgeGapNoticeRead,
 } from "./knowledgeBase";
@@ -40,5 +41,28 @@ describe("fetchKnowledgeGapNotices", () => {
 		expect(Array.isArray(notices)).toBe(true);
 		expect(notices).toHaveLength(1);
 		expect(notices[0]).toEqual(notice);
+	});
+});
+
+describe("ingestion job polling", () => {
+	it("passes the abort signal and rejects a late response", async () => {
+		let respond!: (response: Response) => void;
+		const fetchMock = vi.fn(
+			(_url: string, _init: RequestInit) =>
+				new Promise<Response>((resolve) => {
+					respond = resolve;
+				}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		const controller = new AbortController();
+		const result = adminKnowledgeBaseApi.getIngestionJob(
+			"token-1",
+			"job-1",
+			controller.signal,
+		);
+		expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+		controller.abort();
+		respond(new Response("{}", { status: 200 }));
+		await expect(result).rejects.toMatchObject({ name: "AbortError" });
 	});
 });

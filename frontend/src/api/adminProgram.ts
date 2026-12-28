@@ -19,19 +19,28 @@ export interface CultivationProgram {
 	updated_at: string;
 }
 
+export type ProgramVersion = Pick<
+	CultivationProgram,
+	"program_id" | "updated_at"
+>;
+
 export interface ProgramScopePayload {
 	school: string;
 	major: string;
 	className: string;
 }
 
-function programBody(courses: BranchCourseNode[], scope?: ProgramScopePayload) {
-	if (!scope) return { courses };
+function programBody(
+	courses: BranchCourseNode[],
+	scope?: ProgramScopePayload,
+	expectedVersion?: ProgramVersion,
+) {
 	return {
 		courses,
-		school: scope.school,
-		major: scope.major,
-		class_name: scope.className,
+		school: scope?.school,
+		major: scope?.major,
+		class_name: scope?.className,
+		expected_version: expectedVersion,
 	};
 }
 
@@ -62,33 +71,37 @@ async function requestProgram<TResponse>(
 }
 
 export const adminProgramApi = {
-	getProgram(token: string) {
+	getProgram(token: string, programId?: string) {
 		return requestProgram<CultivationProgram | null>(
 			token,
-			"/api/admin/program",
+			programId
+				? `/api/admin/program?${new URLSearchParams({ program_id: programId })}`
+				: "/api/admin/program",
 		);
 	},
 	saveProgram(
 		token: string,
 		courses: BranchCourseNode[],
 		scope?: ProgramScopePayload,
+		expectedVersion?: ProgramVersion,
 	) {
 		return requestProgram<CultivationProgram>(token, "/api/admin/program", {
 			method: "PUT",
-			body: JSON.stringify(programBody(courses, scope)),
+			body: JSON.stringify(programBody(courses, scope, expectedVersion)),
 		});
 	},
 	publishProgram(
 		token: string,
 		courses: BranchCourseNode[],
 		scope?: ProgramScopePayload,
+		expectedVersion?: ProgramVersion,
 	) {
 		return requestProgram<CultivationProgram>(
 			token,
 			"/api/admin/program/publish",
 			{
 				method: "POST",
-				body: JSON.stringify(programBody(courses, scope)),
+				body: JSON.stringify(programBody(courses, scope, expectedVersion)),
 			},
 		);
 	},

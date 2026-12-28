@@ -540,6 +540,8 @@ def _register_gap_routes(
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> KnowledgeGapUploadResponse:
+        # Match publication lock order: textbook first, then gap.
+        lock_textbook_for_update(session, payload.textbook.textbook_id)
         gap = _get_gap_or_404(session, gap_id)
         _reject_closed_gap_action(gap)
         if not textbook_payload_covers_topic(
@@ -736,7 +738,9 @@ def _get_textbook_or_404(
 
 
 def _get_gap_or_404(session: Session, gap_id: str) -> KnowledgeGap:
-    gap = session.get(KnowledgeGap, gap_id)
+    gap = session.get(
+        KnowledgeGap, gap_id, with_for_update=True, populate_existing=True
+    )
     if gap is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

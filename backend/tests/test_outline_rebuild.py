@@ -34,7 +34,7 @@ from tests.test_source_mode_flow import (  # noqa: F401
     _general_naming,
     _general_sections,
     _outline_all,
-    _save_path,
+    _seed_invalid_legacy_path,
     ctx,
     mixed,
 )
@@ -325,7 +325,7 @@ def test_a_skipping_binding_in_old_data_is_explained_before_the_outline(mixed) -
     client, engine, path = mixed
     node = path["grade_plans"]["year_3"]["course_nodes"][1]
     node["source_outline_section_ids"] = [node["source_outline_section_ids"][0]] * 2
-    _save_path(client, path)
+    _seed_invalid_legacy_path(client, engine, path)
     refused = _context(client, node["course_node_id"])
     assert refused.status_code == 422
     assert "请修改课程草案" in refused.json()["detail"]

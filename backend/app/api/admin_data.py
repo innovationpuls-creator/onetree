@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, Response, status
 from sqlmodel import Session
@@ -16,12 +17,12 @@ from app.schemas import (
 )
 from app.services.admin_data_service import (
     delete_learning_data_for_user,
-    delete_program_for_data_cohort,
     get_data_overview,
     list_data_cohorts,
     list_data_programs,
     read_user_learning_data,
 )
+from app.services.cultivation_program_service import delete_program
 
 SessionDependency = Callable[[], Generator[Session, None, None]]
 
@@ -71,18 +72,14 @@ def create_admin_data_router(session_dependency: SessionDependency) -> APIRouter
         delete_learning_data_for_user(session, uid)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    @router.delete(
-        "/cohorts/{school}/{major}/{class_name}/program",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-    def delete_cohort_program(
-        school: str,
-        major: str,
-        class_name: str,
+    @router.delete("/programs/{program_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_data_program(
+        program_id: str,
+        expected_updated_at: datetime,
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> Response:
-        delete_program_for_data_cohort(session, school, major, class_name)
+        delete_program(session, program_id, expected_updated_at)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     return router

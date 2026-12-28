@@ -12,6 +12,7 @@ from sqlalchemy.engine.reflection import Inspector
 from sqlmodel import SQLModel
 
 import app.models  # noqa: F401  # Register all SQLModel tables before inspection.
+from migrations.custom_model_provider import ensure_custom_model_provider
 from migrations.knowledge_gap_owners import ensure_knowledge_gap_owner_fks
 from migrations.model_config_owner_fks import set_model_config_owner_delete_action
 
@@ -91,6 +92,7 @@ def migrate_to_head(engine: Engine) -> None:
         # The structural check matches FK columns but ignores their delete actions.
         with engine.begin() as connection:
             set_model_config_owner_delete_action(connection, "CASCADE")
+            ensure_custom_model_provider(connection)
             ensure_knowledge_gap_owner_fks(connection)
         command.stamp(config, "head")
         return
@@ -212,6 +214,22 @@ def _table_matches_metadata(
     if actual_checks != expected_checks:
         return False
 
+    if not _foreign_keys_match(inspector, table_name, table):
+        return False
+
+    expected_indexes = {
+        (index.name, tuple(column.name for column in index.columns), index.unique)
+        for index in table.indexes
+    }
+    actual_indexes = {
+        (index["name"], tuple(index["column_names"]), bool(index["unique"]))
+        for index in inspector.get_indexes(table_name)
+        if not index.get("duplicates_constraint")
+    }
+    return actual_indexes == expected_indexes
+
+
+def _foreign_keys_match(inspector: Inspector, table_name: str, table: Table) -> bool:
     expected_foreign_keys = {
         (
             tuple(element.parent.name for element in constraint.elements),
@@ -228,19 +246,17 @@ def _table_matches_metadata(
         )
         for constraint in inspector.get_foreign_keys(table_name)
     }
-    if actual_foreign_keys != expected_foreign_keys:
-        return False
-
-    expected_indexes = {
-        (index.name, tuple(column.name for column in index.columns), index.unique)
-        for index in table.indexes
-    }
-    actual_indexes = {
-        (index["name"], tuple(index["column_names"]), bool(index["unique"]))
-        for index in inspector.get_indexes(table_name)
-        if not index.get("duplicates_constraint")
-    }
-    return actual_indexes == expected_indexes
+    # Unversioned installations before 0019 lack exactly this FK. Both stamp
+    # paths install it, either directly or via the corrective revision.
+    if table_name == "user_custom_model":
+        provider_key = (
+            ("user_uid", "provider_id"),
+            "user_model_provider",
+            ("user_uid", "provider_id"),
+        )
+        if provider_key not in actual_foreign_keys:
+            expected_foreign_keys.discard(provider_key)
+    return actual_foreign_keys == expected_foreign_keys
 
 
 def _type_signature(column_type: object, engine: Engine) -> tuple[object, ...]:

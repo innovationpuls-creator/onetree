@@ -102,6 +102,7 @@ export interface AdminKnowledgeBaseApi {
 	getIngestionJob(
 		token: string,
 		jobId: string,
+		signal?: AbortSignal,
 	): Promise<KnowledgeBaseIngestionJob>;
 	organizeTextbook(
 		token: string,
@@ -132,8 +133,10 @@ async function requestJson<TResponse>(
 		},
 	});
 
+	init.signal?.throwIfAborted();
 	if (!response.ok) {
 		const error = await readApiError(response);
+		init.signal?.throwIfAborted();
 		notifyAuthInvalidFromError(response, error);
 		throw new Error(
 			(typeof error?.detail === "string" ? error.detail : null) ??
@@ -299,10 +302,11 @@ export const adminKnowledgeBaseApi: AdminKnowledgeBaseApi = {
 			{ method: "POST" },
 		);
 	},
-	getIngestionJob(token: string, jobId: string) {
+	getIngestionJob(token: string, jobId: string, signal?: AbortSignal) {
 		return requestJson<KnowledgeBaseIngestionJob>(
 			token,
 			`/api/admin/knowledge-base/ingestion-jobs/${encodeURIComponent(jobId)}`,
+			{ signal },
 		);
 	},
 	organizeTextbook(token: string, textbookId: string) {

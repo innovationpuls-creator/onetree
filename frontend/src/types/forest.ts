@@ -87,6 +87,7 @@ export interface ForestQuizAttemptCreateRequest {
 }
 
 export interface ForestAiContext {
+	attempt_id?: string;
 	course_node_id: string;
 	chapter_id: string;
 	quiz_id: string | null;

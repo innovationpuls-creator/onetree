@@ -1,4 +1,4 @@
-import type { DataCohort } from "../../../api/adminData";
+import type { CultivationProgram } from "../../../api/adminProgram";
 import { ConfirmDialog } from "../../../components/ui/ConfirmDialog";
 import type { AuthUser } from "../../../types/auth";
 
@@ -6,9 +6,14 @@ export type DeleteTarget =
 	| { type: "single"; account: AuthUser }
 	| { type: "batch"; accounts: AuthUser[] };
 
+export type ProgramDeleteTarget = Pick<
+	CultivationProgram,
+	"school" | "major" | "class_name" | "program_id" | "updated_at"
+>;
+
 export type DataDeleteTarget =
 	| { type: "learning-data"; account: AuthUser }
-	| { type: "program"; cohort: DataCohort };
+	| { type: "program"; program: ProgramDeleteTarget };
 
 export type DeleteConfirmTarget = DeleteTarget | DataDeleteTarget;
 
@@ -32,7 +37,7 @@ function getDeleteModalCopy(deleteTarget: DeleteConfirmTarget | null) {
 		};
 	}
 	if (deleteTarget.type === "program") {
-		const { school, major, class_name: className } = deleteTarget.cohort;
+		const { school, major, class_name: className } = deleteTarget.program;
 		return {
 			title: "确认删除人培方案？",
 			description: `将删除班级「${school} / ${major} / ${className}」的人培方案，此操作不可撤销。`,

@@ -352,12 +352,16 @@ def test_course_without_a_binding_is_refused_not_guessed(ctx) -> None:
     client, engine, path = ctx
     for node in path["grade_plans"]["year_3"]["course_nodes"]:
         node["source_outline_section_ids"] = []
-    path.pop("_base_path_version")  # 直接改库模拟旧数据，不是重新规划
-    client.put(
+    path.pop("_base_path_version")
+    rejected = client.put(
         f"/internal/students/{DEMO_USER_UID}/learning-paths/year_3",
         headers=INTERNAL,
         json={"learning_topic": "数据结构", "path_data": path},
-    ).raise_for_status()
+    )
+    assert rejected.status_code == 422
+    # 旧数据可能缺少绑定。新接口已阻止写入，直接构造旧库状态来验证读取保护。
+    with Session(engine) as session:
+        upsert_year_learning_path(session, DEMO_USER_UID, "year_3", "数据结构", path)
     res = _context(client, "")
     assert res.status_code == 422
     assert "没有绑定教材小节" in res.json()["detail"]

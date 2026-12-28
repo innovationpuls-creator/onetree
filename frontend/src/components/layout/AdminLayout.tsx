@@ -66,7 +66,7 @@ export function AdminLayout() {
 						gap: "var(--gap-md)",
 					}}
 				>
-					<Outlet />
+					<Outlet key={user?.uid} />
 				</PageStage>
 			</section>
 		</main>

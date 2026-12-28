@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useCallback, useState } from "react";
+import { validateIdentifier } from "../../lib/identifier";
 import { useVerb } from "../../lib/motion";
 import type {
 	AuthEntry,
@@ -11,17 +12,6 @@ import type {
 } from "../../types/auth";
 import { Button } from "../ui/Button";
 import { TextField } from "../ui/TextField";
-
-const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-const PHONE_RE = /^1[3-9]\d[\s]?\d{4}[\s]?\d{4}$/;
-const IDENTIFIER_HINT = "请输入有效的邮箱或手机号（11 位中国大陆手机号）";
-
-function validateIdentifier(value: string): string | null {
-	const trimmed = value.trim();
-	if (!trimmed) return null;
-	if (EMAIL_RE.test(trimmed) || PHONE_RE.test(trimmed)) return null;
-	return IDENTIFIER_HINT;
-}
 
 interface AuthPanelProps {
 	busy: boolean;
@@ -155,11 +145,14 @@ function AuthForm({
 		setFields((current) => ({ ...current, [key]: value }));
 	};
 
-	const validateAndSetError = useCallback((value: string) => {
-		const err = validateIdentifier(value);
-		setIdentifierError(err);
-		return err;
-	}, []);
+	const validateAndSetError = useCallback(
+		(value: string) => {
+			const err = validateIdentifier(value, mode);
+			setIdentifierError(err);
+			return err;
+		},
+		[mode],
+	);
 
 	const handleBlur = useCallback(() => {
 		validateAndSetError(fieldValue);

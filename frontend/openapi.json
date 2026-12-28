@@ -851,6 +851,29 @@
 				"tags": ["admin"],
 				"summary": "Read Program",
 				"operationId": "read_program_api_admin_program_get",
+				"security": [
+					{
+						"HTTPBearer": []
+					}
+				],
+				"parameters": [
+					{
+						"name": "program_id",
+						"in": "query",
+						"required": false,
+						"schema": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"title": "Program Id"
+						}
+					}
+				],
 				"responses": {
 					"200": {
 						"description": "Successful Response",
@@ -869,27 +892,37 @@
 								}
 							}
 						}
+					},
+					"422": {
+						"description": "Validation Error",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/HTTPValidationError"
+								}
+							}
+						}
 					}
-				},
-				"security": [
-					{
-						"HTTPBearer": []
-					}
-				]
+				}
 			},
 			"put": {
 				"tags": ["admin"],
 				"summary": "Save Program",
 				"operationId": "save_program_api_admin_program_put",
+				"security": [
+					{
+						"HTTPBearer": []
+					}
+				],
 				"requestBody": {
+					"required": true,
 					"content": {
 						"application/json": {
 							"schema": {
 								"$ref": "#/components/schemas/CultivationProgramSaveRequest"
 							}
 						}
-					},
-					"required": true
+					}
 				},
 				"responses": {
 					"200": {
@@ -912,12 +945,7 @@
 							}
 						}
 					}
-				},
-				"security": [
-					{
-						"HTTPBearer": []
-					}
-				]
+				}
 			}
 		},
 		"/api/admin/program/publish": {
@@ -929,7 +957,7 @@
 					"content": {
 						"application/json": {
 							"schema": {
-								"$ref": "#/components/schemas/CultivationProgramSaveRequest"
+								"$ref": "#/components/schemas/CultivationProgramPublishRequest"
 							}
 						}
 					},
@@ -1125,11 +1153,11 @@
 				}
 			}
 		},
-		"/api/admin/data/cohorts/{school}/{major}/{class_name}/program": {
+		"/api/admin/data/programs/{program_id}": {
 			"delete": {
 				"tags": ["admin-data"],
-				"summary": "Delete Cohort Program",
-				"operationId": "delete_cohort_program_api_admin_data_cohorts__school___major___class_name__program_delete",
+				"summary": "Delete Data Program",
+				"operationId": "delete_data_program_api_admin_data_programs__program_id__delete",
 				"security": [
 					{
 						"HTTPBearer": []
@@ -1137,30 +1165,22 @@
 				],
 				"parameters": [
 					{
-						"name": "school",
+						"name": "program_id",
 						"in": "path",
 						"required": true,
 						"schema": {
 							"type": "string",
-							"title": "School"
+							"title": "Program Id"
 						}
 					},
 					{
-						"name": "major",
-						"in": "path",
+						"name": "expected_updated_at",
+						"in": "query",
 						"required": true,
 						"schema": {
 							"type": "string",
-							"title": "Major"
-						}
-					},
-					{
-						"name": "class_name",
-						"in": "path",
-						"required": true,
-						"schema": {
-							"type": "string",
-							"title": "Class Name"
+							"format": "date-time",
+							"title": "Expected Updated At"
 						}
 					}
 				],
@@ -3442,6 +3462,68 @@
 				"required": ["query"],
 				"title": "ChatStartRequest"
 			},
+			"CultivationProgramPublishRequest": {
+				"properties": {
+					"expected_version": {
+						"anyOf": [
+							{
+								"$ref": "#/components/schemas/ProgramVersion"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"courses": {
+						"items": {
+							"additionalProperties": true,
+							"type": "object"
+						},
+						"type": "array",
+						"minItems": 1,
+						"title": "Courses"
+					},
+					"school": {
+						"anyOf": [
+							{
+								"type": "string",
+								"maxLength": 128
+							},
+							{
+								"type": "null"
+							}
+						],
+						"title": "School"
+					},
+					"major": {
+						"anyOf": [
+							{
+								"type": "string",
+								"maxLength": 128
+							},
+							{
+								"type": "null"
+							}
+						],
+						"title": "Major"
+					},
+					"class_name": {
+						"anyOf": [
+							{
+								"type": "string",
+								"maxLength": 128
+							},
+							{
+								"type": "null"
+							}
+						],
+						"title": "Class Name"
+					}
+				},
+				"type": "object",
+				"required": ["courses"],
+				"title": "CultivationProgramPublishRequest"
+			},
 			"CultivationProgramRead": {
 				"properties": {
 					"program_id": {
@@ -3514,6 +3596,16 @@
 			},
 			"CultivationProgramSaveRequest": {
 				"properties": {
+					"expected_version": {
+						"anyOf": [
+							{
+								"$ref": "#/components/schemas/ProgramVersion"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
 					"courses": {
 						"items": {
 							"additionalProperties": true,
@@ -3736,6 +3828,17 @@
 					"has_program": {
 						"type": "boolean",
 						"title": "Has Program"
+					},
+					"program_id": {
+						"anyOf": [
+							{
+								"type": "string"
+							},
+							{
+								"type": "null"
+							}
+						],
+						"title": "Program Id"
 					},
 					"program_admin_name": {
 						"anyOf": [
@@ -5620,6 +5723,24 @@
 				"type": "object",
 				"required": ["current_grade"],
 				"title": "ProfileGradeUpdateRequest"
+			},
+			"ProgramVersion": {
+				"properties": {
+					"program_id": {
+						"type": "string",
+						"maxLength": 64,
+						"minLength": 1,
+						"title": "Program Id"
+					},
+					"updated_at": {
+						"type": "string",
+						"format": "date-time",
+						"title": "Updated At"
+					}
+				},
+				"type": "object",
+				"required": ["program_id", "updated_at"],
+				"title": "ProgramVersion"
 			},
 			"ProviderUpsert": {
 				"properties": {

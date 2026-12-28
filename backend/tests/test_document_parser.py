@@ -249,3 +249,54 @@ def test_markitdown_requests_session_applies_default_timeout(monkeypatch) -> Non
         "url": "https://example.test/book.html",
         "timeout": 20.0,
     }
+
+
+def test_linked_toc_and_chapter_intros_are_not_section_bodies():
+    source = (
+        "[1.1 Index](#index)\n[1.2 Pointers](#ptr)\n"
+        "# Chapter 1 Arrays\nIntro A\n## 1.1 Index\nBody A\n"
+        "## 1.2 Pointers\nPointers body\n"
+        "# Chapter 2 Lists\nIntro B\n## 2.1 Node\nBody B"
+    )
+    sections = locate_and_slice_sections(
+        source, extract_outline_by_heading_rules(source)
+    )
+    assert sections == {
+        "sec_1_1": "# Chapter 1 Arrays\nIntro A\n## 1.1 Index\nBody A",
+        "sec_1_2": "## 1.2 Pointers\nPointers body",
+        "sec_2_1": "# Chapter 2 Lists\nIntro B\n## 2.1 Node\nBody B",
+    }
+
+
+def test_link_only_section_is_missing():
+    source = "# Chapter 1 Arrays\n## 1.1 Index\n[Next](#next)\n## 1.2 Next\nBody"
+    assert locate_and_slice_sections(
+        source, extract_outline_by_heading_rules(source)
+    ) == {"sec_1_2": "## 1.2 Next\nBody"}
+
+
+@pytest.mark.parametrize("intro", ["", "Index intro\n"])
+@pytest.mark.parametrize("chapter", ["# Chapter 1 Arrays", "# 1. Arrays", "1 Arrays"])
+def test_numbered_steps_stay_in_their_section(intro, chapter):
+    steps = "1. Look up offset\n2. Check bounds\n   1. Nested step"
+    source = f"{chapter}\n## 1.1 Index\n{intro}{steps}\n## 1.2 Pointers\nPointer body"
+    outline = extract_outline_by_heading_rules(source)
+    assert len(outline["chapters"]) == 1
+    assert locate_and_slice_sections(source, outline) == {
+        "sec_1_1": f"## 1.1 Index\n{intro}{steps}",
+        "sec_1_2": "## 1.2 Pointers\nPointer body",
+    }
+
+
+def test_plain_dotted_chapter_needs_a_matching_subsection():
+    source = (
+        "1. Arrays\nIntro\n1.1 Index\n1. First step\n2. Last step\n"
+        "1.2 Pointer\nPointer body\n1. Step\n2. Step\n\n2. Lists\n2.1 Nodes\nNode body"
+    )
+    outline = extract_outline_by_heading_rules(source)
+    assert [c["title"] for c in outline["chapters"]] == ["1. Arrays", "2. Lists"]
+    assert locate_and_slice_sections(source, outline) == {
+        "sec_1_1": "1. Arrays\nIntro\n1.1 Index\n1. First step\n2. Last step",
+        "sec_1_2": "1.2 Pointer\nPointer body\n1. Step\n2. Step",
+        "sec_2_1": "2.1 Nodes\nNode body",
+    }

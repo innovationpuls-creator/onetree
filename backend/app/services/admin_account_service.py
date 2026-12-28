@@ -10,7 +10,7 @@ from fastapi import HTTPException, status
 from psycopg2.errors import ForeignKeyViolation
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
-from sqlalchemy import delete, update
+from sqlalchemy import delete, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -38,6 +38,7 @@ from app.schemas import (
     AdminAccountImportResponse,
     AdminAccountUpdateRequest,
     UserRead,
+    validate_account_identifier,
 )
 from app.services.auth_service import find_user, to_user_read
 
@@ -97,12 +98,33 @@ def create_account(session: Session, payload: AdminAccountCreateRequest) -> User
     return to_user_read(user)
 
 
+def _lock_admin_mutation(session: Session, actor: User) -> None:
+    # 串行校验管理权限，结合禁止自锁的规则确保至少保留操作者。
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('onetree.admin_membership'))")
+    )
+    current = session.exec(
+        select(User)
+        .where(User.uid == actor.uid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if (
+        current is None
+        or not current.is_active
+        or current.role != "admin"
+        or current.auth_version != actor.auth_version
+    ):
+        raise HTTPException(status_code=403, detail="管理员权限已变更，请重新登录")
+
+
 def update_account(
     session: Session,
     uid: str,
     payload: AdminAccountUpdateRequest,
-    current_user: User | None = None,
+    current_user: User,
 ) -> UserRead:
+    _lock_admin_mutation(session, current_user)
     user = session.exec(
         select(User).where(User.uid == uid).with_for_update()
     ).one_or_none()
@@ -112,6 +134,11 @@ def update_account(
             detail="账号不存在",
         )
 
+    if payload.identifier != user.identifier:
+        try:
+            validate_account_identifier(payload.identifier)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     existing = find_user(session, payload.identifier)
     if existing and existing.uid != uid:
         raise HTTPException(
@@ -155,16 +182,15 @@ def reset_account_password(session: Session, uid: str, password: str) -> UserRea
     return to_user_read(user)
 
 
-def delete_account(
-    session: Session, uid: str, current_user: User | None = None
-) -> None:
+def delete_account(session: Session, uid: str, current_user: User) -> None:
+    _lock_admin_mutation(session, current_user)
     user = session.get(User, uid)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="账号不存在",
         )
-    if current_user and user.uid == current_user.uid:
+    if user.uid == current_user.uid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="不能删除当前登录管理员",
@@ -175,6 +201,7 @@ def delete_account(
 def batch_accounts(
     session: Session, payload: AdminAccountBatchRequest, current_user: User
 ) -> list[UserRead]:
+    _lock_admin_mutation(session, current_user)
     user_query = select(User).where(User.uid.in_(payload.uids))
     user_query = (
         user_query.order_by(User.uid)
@@ -240,6 +267,7 @@ def import_accounts(
             "username,identifier,password,role,is_active,school,major,class_name",
         )
 
+    _lock_admin_mutation(session, current_user)
     created = 0
     updated = 0
     failures: list[AdminAccountImportFailure] = []
@@ -305,7 +333,7 @@ def _import_account_row(
     values = {
         "username": _required(row, "username"),
         "identifier": identifier,
-        "password": (row.get("password") or "").strip() or None,
+        "password": row.get("password") or None,
         "role": _parse_role(row.get("role")),
         "is_active": _parse_bool(row.get("is_active")),
         "school": _required(row, "school"),
@@ -509,9 +537,9 @@ def delete_user_learning_data(session: Session, uid: str) -> None:
 
 
 def _ensure_not_self_lockout(
-    user: User, current_user: User | None, role: str, is_active: bool
+    user: User, current_user: User, role: str, is_active: bool
 ) -> None:
-    if not current_user or user.uid != current_user.uid:
+    if user.uid != current_user.uid:
         return
     if role != "admin":
         raise HTTPException(

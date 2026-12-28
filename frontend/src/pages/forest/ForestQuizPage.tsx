@@ -45,7 +45,10 @@ import {
 } from "./ForestQuizPanels";
 import { ForestReviewLine, matchingReviewQuiz } from "./ForestReview";
 import { ForestSheet } from "./ForestSheet";
-import { exceedsWrittenAnswerLimit } from "./forestAnswers";
+import {
+	answersMatchAttempt,
+	exceedsWrittenAnswerLimit,
+} from "./forestAnswers";
 import {
 	classifySubmitFailure,
 	isInvalidSubmissionError,
@@ -90,8 +93,6 @@ function ForestQuizPageContent() {
 		review && review.quiz === quiz && matchingReviewQuiz(review.attempt, quiz)
 			? review.attempt
 			: null;
-	// 换题复用 quiz_id。重测作答期间让助教使用当前草稿，避免服务端按 ID 取到旧答卷。
-	const reviewedQuizId = review?.attempt?.quiz_id;
 
 	const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(
 		null,
@@ -113,10 +114,23 @@ function ForestQuizPageContent() {
 	const [overlayOpen, setOverlayOpen] = useState(false);
 	const doneDataRef = useRef<ForestSubmitStreamDonePayload | null>(null);
 
-	const selectQuestion = useCallback((questionId: string | null) => {
-		setSelectedQuestionId(questionId);
-		setMessages([]);
+	const tutorRequestRef = useRef<AbortController | null>(null);
+	const cancelTutor = useCallback(() => {
+		tutorRequestRef.current?.abort();
+		tutorRequestRef.current = null;
 	}, []);
+	useEffect(() => () => cancelTutor(), [cancelTutor]);
+
+	const selectQuestion = useCallback(
+		(questionId: string | null) => {
+			cancelTutor();
+			setAiStatus("idle");
+			setAiGuidance(null);
+			setSelectedQuestionId(questionId);
+			setMessages([]);
+		},
+		[cancelTutor],
+	);
 
 	const selectedQuestion = useMemo(() => {
 		if (!quiz) return null;
@@ -243,15 +257,18 @@ function ForestQuizPageContent() {
 			status,
 		],
 	);
-	const restoreDraft = useCallback((saved: QuizDraft) => {
-		setAnswers(
-			Object.entries(saved.answers).map(([question_id, value]) => ({
-				question_id,
-				value,
-			})),
-		);
-		setSelectedQuestionId(saved.selectedQuestionId);
-	}, []);
+	const restoreDraft = useCallback(
+		(saved: QuizDraft) => {
+			setAnswers(
+				Object.entries(saved.answers).map(([question_id, value]) => ({
+					question_id,
+					value,
+				})),
+			);
+			selectQuestion(saved.selectedQuestionId);
+		},
+		[selectQuestion],
+	);
 	const draft = useQuizDraft(
 		scope,
 		draftAnswers,
@@ -292,6 +309,9 @@ function ForestQuizPageContent() {
 		async (regenerate = false) => {
 			if (!token || !courseNodeId || !chapterId) return;
 			const requestIdentity = routeIdentity;
+			cancelTutor();
+			setAiStatus("idle");
+			setAiGuidance(null);
 			setIsGenerating(true);
 			setErrorMessage(null);
 			setQuizGuidance(null);
@@ -318,7 +338,14 @@ function ForestQuizPageContent() {
 					setIsGenerating(false);
 			}
 		},
-		[chapterId, courseNodeId, selectQuestion, token, routeIdentity],
+		[
+			cancelTutor,
+			chapterId,
+			courseNodeId,
+			selectQuestion,
+			token,
+			routeIdentity,
+		],
 	);
 
 	const askForestAi = useCallback(
@@ -328,9 +355,16 @@ function ForestQuizPageContent() {
 			nextAttempt: ForestAttempt | null = attempt,
 		) => {
 			if (!token || !courseNodeId || !chapterId) return;
-			const graded = matchingReviewQuiz(nextAttempt, quiz) ? nextAttempt : null;
-			const tutorQuiz =
-				!graded && reviewedQuizId === quiz?.quiz_id ? null : quiz;
+			cancelTutor();
+			const controller = new AbortController();
+			tutorRequestRef.current = controller;
+			const graded =
+				nextAttempt &&
+				matchingReviewQuiz(nextAttempt, quiz) &&
+				answersMatchAttempt(draftAnswers, nextAttempt)
+					? nextAttempt
+					: null;
+			const tutorQuiz = graded ? quiz : null;
 			const context = buildAiContext(
 				courseNodeId,
 				chapterId,
@@ -367,6 +401,7 @@ function ForestQuizPageContent() {
 					context,
 					promptText,
 					(event) => {
+						if (controller.signal.aborted) return;
 						if (event.event === "forest_ai_text_chunk" && event.chunk) {
 							setMessages((prev) =>
 								prev.map((msg) =>
@@ -395,8 +430,10 @@ function ForestQuizPageContent() {
 						}
 					},
 					attachment,
+					controller.signal,
 				);
 			} catch (error) {
+				if (controller.signal.aborted) return;
 				setAiStatus("error");
 				setAiGuidance(modelErrorInfo(error));
 				const errMsg =
@@ -409,10 +446,11 @@ function ForestQuizPageContent() {
 			}
 		},
 		[
+			cancelTutor,
 			chapterId,
 			courseNodeId,
 			quiz,
-			reviewedQuizId,
+			draftAnswers,
 			selectedAnswer,
 			selectedQuestion,
 			token,

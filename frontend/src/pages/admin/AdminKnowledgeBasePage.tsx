@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type AdminKnowledgeBaseApi,
 	adminKnowledgeBaseApi as defaultKnowledgeBaseApi,
@@ -78,9 +78,24 @@ function assertIngestionJobSucceeded(job: KnowledgeBaseIngestionJob): void {
 	throw new Error(job.error_message || "教材整理失败");
 }
 
-function waitForNextIngestionJobPoll(delayMs: number): Promise<void> {
-	return new Promise((resolve) => {
-		window.setTimeout(resolve, delayMs);
+function waitForNextIngestionJobPoll(
+	delayMs: number,
+	signal: AbortSignal,
+): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(signal.reason);
+			return;
+		}
+		const timer = window.setTimeout(() => {
+			signal.removeEventListener("abort", abort);
+			resolve();
+		}, delayMs);
+		function abort() {
+			window.clearTimeout(timer);
+			reject(signal.reason);
+		}
+		signal.addEventListener("abort", abort, { once: true });
 	});
 }
 
@@ -88,7 +103,9 @@ async function pollIngestionJobUntilTerminal(
 	knowledgeBaseApi: AdminKnowledgeBaseApi,
 	token: string,
 	job: KnowledgeBaseIngestionJob,
+	signal: AbortSignal,
 ): Promise<KnowledgeBaseIngestionJob> {
+	signal.throwIfAborted();
 	const deadline = Date.now() + INGESTION_JOB_POLL_TIMEOUT_MS;
 	let currentJob = job;
 	while (currentJob.status === "queued" || currentJob.status === "running") {
@@ -98,6 +115,7 @@ async function pollIngestionJobUntilTerminal(
 		}
 		await waitForNextIngestionJobPoll(
 			Math.min(INGESTION_JOB_POLL_INTERVAL_MS, remainingMs),
+			signal,
 		);
 		if (Date.now() >= deadline) {
 			throw new Error("教材整理仍在后台进行，请稍后查看任务状态。");
@@ -105,7 +123,9 @@ async function pollIngestionJobUntilTerminal(
 		currentJob = await knowledgeBaseApi.getIngestionJob(
 			token,
 			currentJob.job_id,
+			signal,
 		);
+		signal.throwIfAborted();
 	}
 	return currentJob;
 }
@@ -113,7 +133,17 @@ async function pollIngestionJobUntilTerminal(
 export function AdminKnowledgeBasePage({
 	knowledgeBaseApi = defaultKnowledgeBaseApi,
 }: AdminKnowledgeBasePageProps) {
-	const { token } = useAuth();
+	const { token, user } = useAuth();
+	const ingestionScope = useRef<AbortController | null>(null);
+	const ingestionIdentity = `${token}/${user?.uid}`;
+	useEffect(() => {
+		void ingestionIdentity;
+		const controller = new AbortController();
+		ingestionScope.current = controller;
+		return () => {
+			controller.abort();
+		};
+	}, [ingestionIdentity]);
 	const [sources, setSources] = useState<KnowledgeSource[]>([]);
 	const [textbooks, setTextbooks] = useState<Textbook[]>([]);
 	const [gaps, setGaps] = useState<KnowledgeGapAdmin[]>([]);
@@ -152,30 +182,35 @@ export function AdminKnowledgeBasePage({
 		);
 	}, []);
 
-	const loadKnowledgeBase = useCallback(async () => {
-		if (!token) return;
-		setBusy(true);
-		setError(null);
-		try {
-			const [nextSources, nextTextbooks, nextGaps] = await Promise.all([
-				knowledgeBaseApi.listSources(token),
-				knowledgeBaseApi.listTextbooks(token),
-				knowledgeBaseApi.listGaps(token),
-			]);
-			setSources(nextSources);
-			setTextbooks(nextTextbooks);
-			setGaps(nextGaps);
-			setSelectedTextbookId(
-				(current) => current || nextTextbooks[0]?.textbook_id || "",
-			);
-		} catch (loadError) {
-			setError(
-				loadError instanceof Error ? loadError.message : "知识库加载失败",
-			);
-		} finally {
-			setBusy(false);
-		}
-	}, [knowledgeBaseApi, token]);
+	const loadKnowledgeBase = useCallback(
+		async (signal?: AbortSignal) => {
+			if (!token) return;
+			setBusy(true);
+			setError(null);
+			try {
+				const [nextSources, nextTextbooks, nextGaps] = await Promise.all([
+					knowledgeBaseApi.listSources(token),
+					knowledgeBaseApi.listTextbooks(token),
+					knowledgeBaseApi.listGaps(token),
+				]);
+				if (signal?.aborted) return;
+				setSources(nextSources);
+				setTextbooks(nextTextbooks);
+				setGaps(nextGaps);
+				setSelectedTextbookId(
+					(current) => current || nextTextbooks[0]?.textbook_id || "",
+				);
+			} catch (loadError) {
+				if (signal?.aborted) return;
+				setError(
+					loadError instanceof Error ? loadError.message : "知识库加载失败",
+				);
+			} finally {
+				if (!signal?.aborted) setBusy(false);
+			}
+		},
+		[knowledgeBaseApi, token],
+	);
 
 	const appendStreamStep = useCallback(
 		(event: KnowledgeBaseAgentStreamEvent) => {
@@ -273,7 +308,8 @@ export function AdminKnowledgeBasePage({
 
 	const confirmSourceResult = useCallback(
 		async (sourceResult: KnowledgeBaseSourceResult, sourceId: string) => {
-			if (!token) return;
+			if (!token || !ingestionScope.current) return;
+			const signal = ingestionScope.current.signal;
 			setBusy(true);
 			setError(null);
 			try {
@@ -282,6 +318,7 @@ export function AdminKnowledgeBasePage({
 					sourceResult,
 					sourceId,
 				);
+				signal.throwIfAborted();
 				setTextbooks((current) => [
 					response.textbook,
 					...current.filter(
@@ -323,22 +360,25 @@ export function AdminKnowledgeBasePage({
 					knowledgeBaseApi,
 					token,
 					response.job,
+					signal,
 				);
 				assertIngestionJobSucceeded(job);
-				await loadKnowledgeBase();
+				await loadKnowledgeBase(signal);
 			} catch (confirmError) {
+				if (signal.aborted) return;
 				setError(
 					confirmError instanceof Error ? confirmError.message : "确认解析失败",
 				);
 			} finally {
-				setBusy(false);
+				if (!signal.aborted) setBusy(false);
 			}
 		},
 		[knowledgeBaseApi, loadKnowledgeBase, token],
 	);
 
 	const organizeSelected = useCallback(async () => {
-		if (!token || !selectedTextbook) return;
+		if (!token || !selectedTextbook || !ingestionScope.current) return;
+		const signal = ingestionScope.current.signal;
 		setBusy(true);
 		setError(null);
 		try {
@@ -350,15 +390,17 @@ export function AdminKnowledgeBasePage({
 				knowledgeBaseApi,
 				token,
 				queuedJob,
+				signal,
 			);
 			assertIngestionJobSucceeded(job);
-			await loadKnowledgeBase();
+			await loadKnowledgeBase(signal);
 		} catch (organizeError) {
+			if (signal.aborted) return;
 			setError(
 				organizeError instanceof Error ? organizeError.message : "教材整理失败",
 			);
 		} finally {
-			setBusy(false);
+			if (!signal.aborted) setBusy(false);
 		}
 	}, [knowledgeBaseApi, loadKnowledgeBase, selectedTextbook, token]);
 

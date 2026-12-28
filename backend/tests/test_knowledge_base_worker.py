@@ -1164,3 +1164,24 @@ def test_concurrent_delete_create_and_claim_have_no_deadlock(
     with Session(engine) as session:
         assert session.get(Textbook, "textbook-dcw") is None
         assert session.get(KnowledgeBaseIngestionJob, created_job_id) is None
+
+
+def test_ingestion_lease_beats_before_health_expiry():
+    from unittest.mock import Mock
+
+    from app.workers.knowledge_base_worker import (
+        LEASE_DURATION,
+        WORKER_HEARTBEAT_MAX_AGE,
+        _LeaseHeartbeat,
+    )
+
+    heartbeat = _LeaseHeartbeat(
+        Mock(), Mock(worker_id="worker", job_id="job", attempt_count=1), LEASE_DURATION
+    )
+    heartbeat._stop_event.wait = Mock(return_value=True)
+    heartbeat._run()
+    assert (
+        0
+        < heartbeat._stop_event.wait.call_args.args[0]
+        <= WORKER_HEARTBEAT_MAX_AGE.total_seconds() / 2
+    )

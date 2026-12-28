@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.models import CultivationProgram, User
-from app.schemas import CultivationProgramRead
+from app.schemas import (
+    CultivationProgramRead,
+    CultivationProgramSaveRequest,
+    ProgramVersion,
+)
 
 
 def to_program_read(
@@ -36,32 +41,53 @@ def to_program_read(
 
 
 def get_program_for_admin(
-    session: Session, admin: User
+    session: Session, admin: User, program_id: str | None = None
 ) -> CultivationProgramRead | None:
     _require_program_manager(admin)
+    query = select(CultivationProgram).where(CultivationProgram.admin_uid == admin.uid)
+    if program_id is not None:
+        query = query.where(CultivationProgram.program_id == program_id)
     program = session.exec(
-        select(CultivationProgram).where(CultivationProgram.admin_uid == admin.uid)
+        query.order_by(
+            CultivationProgram.updated_at.desc(), CultivationProgram.program_id
+        ).limit(1)
     ).first()
     if program is None:
         return None
     return to_program_read(program, admin, include_draft=True)
 
 
+def _check_version(
+    program: CultivationProgram | None, expected: ProgramVersion | None
+) -> None:
+    # No version means create only. A replacement in the same cohort has a new ID.
+    if program is None and expected is None:
+        return
+    if (
+        program is not None
+        and expected is not None
+        and program.program_id == expected.program_id
+    ):
+        timestamp = expected.updated_at
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
+        if timestamp == program.updated_at:
+            return
+    raise HTTPException(status_code=409, detail="培养方案已变更或删除，请刷新后重试")
+
+
 def save_program_for_admin(
     session: Session,
     admin: User,
-    courses: list[dict],
-    school: str | None = None,
-    major: str | None = None,
-    class_name: str | None = None,
+    payload: CultivationProgramSaveRequest,
     *,
     publish: bool = False,
 ) -> CultivationProgramRead:
     _require_program_manager(admin)
     program_school, program_major, program_class_name = _resolve_cohort(
-        admin, school, major, class_name
+        admin, payload.school, payload.major, payload.class_name
     )
-    now = datetime.now(timezone.utc)
+    courses = payload.courses
     program = session.exec(
         select(CultivationProgram)
         .where(
@@ -77,6 +103,8 @@ def save_program_for_admin(
             status_code=status.HTTP_409_CONFLICT,
             detail="该学校、专业、班级已有已发布人培方案",
         )
+    _check_version(program, payload.expected_version)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     if program is None:
         program = CultivationProgram(
             program_id=str(uuid4()),
@@ -89,9 +117,8 @@ def save_program_for_admin(
             updated_at=now,
         )
     else:
-        program.school = program_school
-        program.major = program_major
-        program.class_name = program_class_name
+        # PostgreSQL stores UTC timestamps at microsecond precision.
+        now = max(now, program.updated_at + timedelta(microseconds=1))
         if program.published_at is None or publish:
             program.courses = courses
         else:
@@ -102,22 +129,22 @@ def save_program_for_admin(
         program.draft_courses = None
         program.published_at = now
     session.add(program)
-    session.commit()
-    session.refresh(program)
-    return to_program_read(program, admin, include_draft=True)
-
-
-def publish_program_for_admin(
-    session: Session,
-    admin: User,
-    courses: list[dict],
-    school: str | None = None,
-    major: str | None = None,
-    class_name: str | None = None,
-) -> CultivationProgramRead:
-    return save_program_for_admin(
-        session, admin, courses, school, major, class_name, publish=True
-    )
+    try:
+        session.flush()
+        # Snapshot while locked so the response cannot pick up a later writer's version.
+        result = to_program_read(program, admin, include_draft=True)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if (
+            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            != "uq_cultivation_program_cohort"
+        ):
+            raise
+        raise HTTPException(
+            status_code=409, detail="该班级的培养方案已创建，请刷新后重试"
+        ) from exc
+    return result
 
 
 def get_matched_program_for_student(
@@ -143,20 +170,17 @@ def get_matched_program_for_student(
     return to_program_read(program, admin)
 
 
-def delete_program_for_cohort(
-    session: Session, school: str, major: str, class_name: str
+def delete_program(
+    session: Session, program_id: str, expected_updated_at: datetime
 ) -> None:
-    program = session.exec(
-        select(CultivationProgram).where(
-            CultivationProgram.school == school.strip(),
-            CultivationProgram.major == major.strip(),
-            CultivationProgram.class_name == class_name.strip(),
-        )
-    ).first()
+    program = session.get(
+        CultivationProgram, program_id, with_for_update=True, populate_existing=True
+    )
     if program is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="人培方案不存在"
-        )
+        raise HTTPException(status_code=409, detail="培养方案已删除，请刷新列表")
+    _check_version(
+        program, ProgramVersion(program_id=program_id, updated_at=expected_updated_at)
+    )
     session.delete(program)
     session.commit()
 

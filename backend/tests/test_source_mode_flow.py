@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from app.core.config import DEFAULT_INTERNAL_API_TOKEN
 from app.database import DEMO_USER_UID
-from app.models import Textbook
+from app.models import Textbook, UserYearLearningPath
 from app.orchestration.source_mode import GENERAL_SOURCE_NOTE, course_source_issue
 from app.services import course_generation_status_service as lock_service
 from app.services.course_knowledge_service import upsert_user_course_knowledge_outline
@@ -215,10 +215,25 @@ def test_one_unavailable_textbook_only_fails_its_own_course(mixed) -> None:
     assert single.status_code == 422 and "教材当前不可用" in single.json()["detail"]
 
 
+def _seed_invalid_legacy_path(client, engine, path: dict) -> None:
+    """Verify the write guard before simulating a row from an older installation."""
+    path.pop("_base_path_version", None)
+    response = client.put(
+        f"{BASE}/learning-paths/year_3",
+        headers=INTERNAL,
+        json={"learning_topic": MIXED["learning_topic"], "path_data": path},
+    )
+    assert response.status_code == 422
+    with Session(engine) as session:
+        row = session.get(UserYearLearningPath, (DEMO_USER_UID, "year_3"))
+        row.path_data = path
+        session.commit()
+
+
 def test_lost_binding_after_the_path_was_saved_fails_only_that_course(mixed) -> None:
-    client, _, path = mixed
+    client, engine, path = mixed
     path["grade_plans"]["year_3"]["course_nodes"][1]["source_textbook_id"] = ""
-    _save_path(client, path)
+    _seed_invalid_legacy_path(client, engine, path)
     context = _context(client, ALL).json()
     assert len(context["courses"]) == 3
     [failed] = context["failed_courses"]

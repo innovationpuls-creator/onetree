@@ -24,6 +24,7 @@ from app.services.knowledge_base_service import (
 from app.services.section_index_service import refresh_next_textbook
 from app.services.textbook_upload_storage import clean_pending_upload
 from app.services.worker_health_service import (
+    WORKER_HEARTBEAT_MAX_AGE,
     record_worker_heartbeat,
 )
 
@@ -234,7 +235,10 @@ class _LeaseHeartbeat:
         self._thread.join()
 
     def _run(self) -> None:
-        interval_seconds = max(self._lease_duration.total_seconds() / 3, 0.01)
+        interval_seconds = max(
+            min(self._lease_duration / 3, WORKER_HEARTBEAT_MAX_AGE / 2).total_seconds(),
+            0.01,
+        )
         while not self._stop_event.wait(interval_seconds):
             try:
                 with Session(self._engine) as session:

@@ -81,10 +81,7 @@ export function PointFields({ course, onChange }: FieldProps) {
 		key: "key_points" | "difficult_points" | "acceptance_criteria",
 		text: string,
 	) => {
-		const arr = text
-			.split("\n")
-			.map((s) => s.trim())
-			.filter(Boolean);
+		const arr = text.split("\n");
 		onChange(key, arr);
 	};
 

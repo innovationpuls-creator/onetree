@@ -163,8 +163,9 @@ def forest_material(
     course_node_id: str,
     chapter_id: str,
     quiz_id: str | None,
+    attempt_id: str | None = None,
 ) -> dict:
-    """Chapter material for Forest AI plus the latest graded attempt, if any."""
+    """Load the requested review, falling back to the latest only for legacy clients."""
     outline = get_user_course_knowledge_outline(session, uid, course_node_id)
     if not isinstance(outline, dict):
         raise HTTPException(status_code=404, detail="课程大纲不存在")
@@ -198,13 +199,13 @@ def forest_material(
         or quiz.chapter_id != chapter_id
     ):
         return result
+    attempts = select(ChapterQuizAttempt).where(
+        ChapterQuizAttempt.user_uid == uid, ChapterQuizAttempt.quiz_id == quiz.quiz_id
+    )
+    if attempt_id is not None:
+        attempts = attempts.where(ChapterQuizAttempt.attempt_id == attempt_id)
     attempt = session.exec(
-        select(ChapterQuizAttempt)
-        .where(
-            ChapterQuizAttempt.user_uid == uid,
-            ChapterQuizAttempt.quiz_id == quiz.quiz_id,
-        )
-        .order_by(ChapterQuizAttempt.created_at.desc())
+        attempts.order_by(ChapterQuizAttempt.created_at.desc()).limit(1)
     ).first()
     if attempt is None or not attempt_is_for_current_questions(attempt, quiz):
         # Not submitted, or graded before the questions were replaced: the tutor

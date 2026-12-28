@@ -1,7 +1,11 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { adminDataApi } from "../../api/adminData";
-import { adminProgramApi } from "../../api/adminProgram";
+import {
+	adminProgramApi,
+	type CultivationProgram,
+	type ProgramVersion,
+} from "../../api/adminProgram";
 import type {
 	GraphEdge,
 	GraphNode,
@@ -206,8 +210,35 @@ function downloadJsonFile(filename: string, data: unknown): void {
 	URL.revokeObjectURL(url);
 }
 
+function programVersion({
+	program_id,
+	updated_at,
+}: ProgramVersion): ProgramVersion {
+	return { program_id, updated_at };
+}
+
+function scopeKey(scope: ProgramScope): string {
+	return JSON.stringify([
+		scope.school.trim(),
+		scope.major.trim(),
+		scope.className.trim(),
+	]);
+}
+
+function programScopeOf(program: CultivationProgram): ProgramScope {
+	return {
+		school: program.school,
+		major: program.major,
+		className: program.class_name,
+	};
+}
+
 export function AdminProgramsPage() {
 	const { user, token } = useAuth();
+	const authRef = useRef({ user, token });
+	authRef.current = { user, token };
+	const userId = user?.uid;
+	const hasToken = Boolean(token);
 	const reduceMotion = useMotionTier() === "minimal";
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [pageState, setPageState] = useState<ProgramPageState>("empty");
@@ -223,17 +254,18 @@ export function AdminProgramsPage() {
 		major: "",
 		className: "",
 	});
+	const [programs, setPrograms] = useState<CultivationProgram[]>([]);
+	const [activeScope, setActiveScope] = useState<ProgramScope | null>(null);
+	const [loadingProgram, setLoadingProgram] = useState(true);
+	const [loadAttempt, setLoadAttempt] = useState(0);
+	const [scopeError, setScopeError] = useState<string | null>(null);
+	const requestSequence = useRef(0);
+	const [publishing, setPublishing] = useState(false);
+	// A cached draft must keep the version it was edited from, even if the list is newer.
+	const versions = useRef(new Map<string, ProgramVersion>());
+	const scopeDrafts = useRef(new Map<string, BranchCourseNode[]>());
 	const [activeTab, setActiveTab] = useState<"editor" | "graph">("editor");
 	const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-
-	useEffect(() => {
-		if (!user) return;
-		setProgramScope({
-			school: user.school,
-			major: user.major,
-			className: user.class_name,
-		});
-	}, [user]);
 
 	const graphData = useMemo(() => {
 		const nodeStatusMap: Record<string, string> = {};
@@ -313,50 +345,120 @@ export function AdminProgramsPage() {
 	}, [courses]);
 
 	useEffect(() => {
-		if (!token) return;
-		let cancelled = false;
-		adminDataApi
-			.programs(token)
-			.then((programs) => {
-				if (cancelled) return;
-				setProgramScopeOptions(
-					programs.map((program) => ({
-						school: program.school,
-						major: program.major,
-						className: program.class_name,
-					})),
+		const current = authRef.current;
+		if (!userId || !hasToken || !current.token || !current.user) return;
+		const { token: initialToken, user: initialUser } = current;
+		// Retry starts a new request and invalidates the previous result.
+		void loadAttempt;
+		const sequence = ++requestSequence.current;
+		setLoadingProgram(true);
+		setScopeError(null);
+		Promise.all([
+			adminDataApi.programs(initialToken),
+			adminProgramApi.getProgram(initialToken),
+		])
+			.then(([items, program]) => {
+				if (sequence !== requestSequence.current) return;
+				scopeDrafts.current.clear();
+				versions.current.clear();
+				if (program)
+					versions.current.set(
+						scopeKey(programScopeOf(program)),
+						programVersion(program),
+					);
+				setPrograms(items);
+				setProgramScopeOptions(items.map(programScopeOf));
+				const nextScope = program
+					? programScopeOf(program)
+					: {
+							school: initialUser.school,
+							major: initialUser.major,
+							className: initialUser.class_name,
+						};
+				setProgramScope(nextScope);
+				setActiveScope(nextScope);
+				setCourses(
+					program?.courses.map((course) => ({ ...course, is_custom: true })) ??
+						[],
+				);
+				setPageState(program?.courses.length ? "editor" : "empty");
+			})
+			.catch((error) => {
+				if (sequence !== requestSequence.current) return;
+				setScopeError(
+					error instanceof Error ? error.message : "人培方案加载失败",
 				);
 			})
-			.catch(() => {
-				if (!cancelled) setProgramScopeOptions([]);
+			.finally(() => {
+				if (sequence === requestSequence.current) setLoadingProgram(false);
 			});
-		adminProgramApi
-			.getProgram(token)
-			.then((program) => {
-				if (cancelled || !program) return;
+		return () => {
+			requestSequence.current++;
+		};
+	}, [userId, hasToken, loadAttempt]);
+
+	const changeScope = (nextScope: ProgramScope) => {
+		requestSequence.current++;
+		setLoadingProgram(false);
+		setScopeError(null);
+		setProgramScope(nextScope);
+	};
+
+	const applyScope = async (nextScope: ProgramScope) => {
+		if (
+			!token ||
+			!activeScope ||
+			!nextScope.school.trim() ||
+			!nextScope.major.trim() ||
+			!nextScope.className.trim()
+		)
+			return;
+		const nextKey = scopeKey(nextScope);
+		if (nextKey === scopeKey(activeScope)) return;
+		const sequence = ++requestSequence.current;
+		const existing = programs.find(
+			(program) => scopeKey(programScopeOf(program)) === nextKey,
+		);
+		const saved = scopeDrafts.current.get(nextKey);
+		if (existing && !saved) {
+			setLoadingProgram(true);
+			try {
+				const program = await adminProgramApi.getProgram(
+					token,
+					existing.program_id,
+				);
+				if (sequence !== requestSequence.current) return;
+				if (!program) {
+					setScopeError("该范围的方案不可访问，不能覆盖发布。");
+					return;
+				}
+				versions.current.set(nextKey, programVersion(program));
+				scopeDrafts.current.set(scopeKey(activeScope), courses);
 				setCourses(
 					program.courses.map((course) => ({ ...course, is_custom: true })),
 				);
-				setProgramScope({
-					school: program.school,
-					major: program.major,
-					className: program.class_name,
-				});
-				setPageState("editor");
-			})
-			.catch((programError) => {
-				if (cancelled) return;
-				setFileError(
-					programError instanceof Error
-						? programError.message
-						: "人培方案加载失败",
-				);
-				setPageState("error");
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [token]);
+				setPageState(program.courses.length ? "editor" : "empty");
+			} catch (error) {
+				if (sequence === requestSequence.current)
+					setScopeError(
+						error instanceof Error ? error.message : "人培方案加载失败",
+					);
+				return;
+			} finally {
+				if (sequence === requestSequence.current) setLoadingProgram(false);
+			}
+		} else {
+			scopeDrafts.current.set(scopeKey(activeScope), courses);
+			if (saved) {
+				setCourses(saved);
+				setPageState(saved.length ? "editor" : "empty");
+			}
+		}
+		if (sequence !== requestSequence.current) return;
+		setActiveCourseId(null);
+		setScopeError(null);
+		setActiveScope(nextScope);
+	};
 
 	const showToast = (message: string, duration = 1800) => {
 		setToastMessage(message);
@@ -432,6 +534,7 @@ export function AdminProgramsPage() {
 	};
 
 	const handleSave = async () => {
+		if (!token) return;
 		const scope = {
 			school: programScope.school.trim(),
 			major: programScope.major.trim(),
@@ -441,22 +544,57 @@ export function AdminProgramsPage() {
 			showToast("请填写学校、专业、班级；这些值必须和学生账号完全一致");
 			return;
 		}
+		if (
+			!activeScope ||
+			scopeKey(activeScope) !== scopeKey(scope) ||
+			loadingProgram ||
+			publishing ||
+			scopeError
+		)
+			return;
+		const cleanLines = (values?: string[]) =>
+			values?.map((value) => value.trim()).filter(Boolean);
 		const publishedCourses = courses.map((course) => ({
 			...course,
+			key_points: cleanLines(course.key_points),
+			difficult_points: cleanLines(course.difficult_points),
+			acceptance_criteria: cleanLines(course.acceptance_criteria),
 			is_custom: true,
 		}));
-		setCourses(publishedCourses);
-		if (token) {
-			try {
-				await adminProgramApi.publishProgram(token, publishedCourses, scope);
-			} catch (programError) {
-				showToast(
-					programError instanceof Error
-						? programError.message
-						: "人培方案发布失败",
-				);
-				return;
+		setPublishing(true);
+		try {
+			const published = await adminProgramApi.publishProgram(
+				token,
+				publishedCourses,
+				scope,
+				versions.current.get(scopeKey(scope)),
+			);
+			if (
+				published?.program_id &&
+				published.school &&
+				published.major &&
+				published.class_name
+			) {
+				versions.current.set(scopeKey(scope), programVersion(published));
+				setPrograms((current) => [
+					...current.filter((item) => item.program_id !== published.program_id),
+					published,
+				]);
+				setProgramScopeOptions((current) => [
+					...current,
+					programScopeOf(published),
+				]);
 			}
+		} catch (programError) {
+			showToast(
+				programError instanceof Error
+					? programError.message
+					: "人培方案发布失败",
+				5000,
+			);
+			return;
+		} finally {
+			setPublishing(false);
 		}
 		showToast("人培方案已成功发布并对齐！", 1500);
 	};
@@ -574,7 +712,7 @@ export function AdminProgramsPage() {
 					</p>
 				</div>
 				<div className="page-header-actions">
-					{courses.length > 0 && pageState === "editor" && (
+					{!loadingProgram && courses.length > 0 && pageState === "editor" && (
 						<>
 							<div className="program-file-actions">
 								<Button
@@ -598,19 +736,51 @@ export function AdminProgramsPage() {
 							<Button variant="secondary" onClick={handleAddCourse}>
 								添加课程
 							</Button>
-							<Button onClick={() => void handleSave()}>保存并发布</Button>
+							<Button
+								disabled={
+									!activeScope ||
+									scopeKey(activeScope) !== scopeKey(programScope) ||
+									publishing ||
+									Boolean(scopeError)
+								}
+								onClick={() => void handleSave()}
+							>
+								保存并发布
+							</Button>
 						</>
 					)}
 				</div>
 			</header>
 
-			<ProgramScopePanel
-				scope={programScope}
-				scopeOptions={programScopeOptions}
-				onChange={setProgramScope}
-			/>
+			{activeScope && (
+				<ProgramScopePanel
+					scope={programScope}
+					scopeOptions={programScopeOptions}
+					onChange={changeScope}
+					onApply={(scope) => void applyScope(scope)}
+				/>
+			)}
+			{activeScope &&
+			scopeKey(activeScope) !== scopeKey(programScope) &&
+			!loadingProgram ? (
+				<p role="status">请点击完成以切换发布范围。</p>
+			) : null}
+			{scopeError ? (
+				<div role="alert">
+					<p>{scopeError}</p>
+					{!activeScope ? (
+						<Button
+							variant="secondary"
+							onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+						>
+							重试加载
+						</Button>
+					) : null}
+				</div>
+			) : null}
+			{loadingProgram ? <p role="status">正在加载培养方案…</p> : null}
 
-			{courses.length > 0 && pageState === "editor" ? (
+			{!loadingProgram && courses.length > 0 && pageState === "editor" ? (
 				<Tabs
 					className="admin-page-tabs"
 					ariaLabel="人培方案视图"
@@ -623,10 +793,10 @@ export function AdminProgramsPage() {
 				/>
 			) : null}
 
-			{renderContent()}
+			{!loadingProgram && activeScope && renderContent()}
 
 			<AnimatePresence>
-				{activeCourseId && (
+				{!loadingProgram && activeCourseId && (
 					<ProgramDetailDrawer
 						course={
 							courses.find((c) => c.course_node_id === activeCourseId) || null

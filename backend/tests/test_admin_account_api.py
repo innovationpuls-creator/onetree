@@ -1090,7 +1090,7 @@ def test_admin_import_creates_only_accounts_that_pass_login_validation(
     token = login_token(client, "13297540721", "123456")
     headers = {"Authorization": f"Bearer {token}"}
     valid = {
-        "import-valid@example.com": "valid-password-123",
+        "import-valid@example.com": " valid-password-123 ",
         "18771701100": "123456",
     }
     rejected = [
@@ -1365,7 +1365,7 @@ def _seed_accounts(session: Session, *uids: str) -> None:
 
 @pytest.mark.parametrize(
     "row_indices",
-    [(0,), (1,), (2,), (3,), (0, 1, 2, 3)],
+    [(0,), (0, 1), (2,), (3,), (0, 1, 2, 3)],
     ids=["provider", "custom-model", "preferences", "usage", "all"],
 )
 def test_admin_delete_cascades_personal_model_data(
@@ -1617,3 +1617,100 @@ def test_login_racing_password_reset_cannot_issue_current_version_token(
         ).status_code
         == 401
     )
+
+
+def test_admin_membership_is_checked_after_serialization(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi import HTTPException
+    from sqlmodel import SQLModel
+
+    from app.schemas import AdminAccountBatchRequest
+    from app.services.admin_account_service import batch_accounts
+
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-race"))
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            [
+                User(uid=uid, username=uid, identifier=uid, role="admin")
+                for uid in ["a", "b"]
+            ]
+        )
+        session.commit()
+    ready = Barrier(2)
+
+    def deactivate(uid):
+        with Session(engine) as auth:
+            actor = auth.get(User, uid)
+            auth.expunge(actor)
+        ready.wait(timeout=10)
+        with Session(engine) as session:
+            try:
+                batch_accounts(
+                    session,
+                    AdminAccountBatchRequest(
+                        action="deactivate", uids=["b" if uid == "a" else "a"]
+                    ),
+                    actor,
+                )
+                return 200
+            except HTTPException as exc:
+                return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(deactivate, ["a", "b"])) == [200, 403]
+    with Session(engine) as session:
+        assert (
+            len(
+                session.exec(
+                    select(User).where(User.is_active, User.role == "admin")
+                ).all()
+            )
+            == 1
+        )
+
+
+def test_unicode_phone_is_legacy_login_only():
+    from pydantic import ValidationError
+
+    from app.schemas import AdminAccountCreateRequest
+
+    phone = "13８１２３４５６７８"
+    assert LoginRequest(account=phone, password="abcdef").account == phone
+    with pytest.raises(ValidationError, match="手机号"):
+        AdminAccountCreateRequest(
+            username="user",
+            identifier=phone,
+            password="abcdef",
+            role="student",
+            school="s",
+            major="m",
+            class_name="c",
+        )
+
+
+def test_legacy_phone_survives_admin_edit_but_cannot_be_assigned(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch)
+    headers = {
+        "Authorization": f"Bearer {login_token(client, '13297540721', '123456')}"
+    }
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    phone = "13８１２３４５６７８"
+    with Session(engine) as session:
+        session.add(User(uid="legacy", username="legacy", identifier=phone))
+        session.commit()
+    payload = dict(
+        username="updated",
+        identifier=phone,
+        role="student",
+        is_active=True,
+        school="s",
+        major="m",
+        class_name="c",
+    )
+    url = "/api/admin/accounts/legacy"
+    assert client.put(url, headers=headers, json=payload).status_code == 200
+    payload["identifier"] = "13９１２３４５６７８"
+    assert client.put(url, headers=headers, json=payload).status_code == 422

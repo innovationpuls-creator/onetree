@@ -532,7 +532,7 @@
 * **响应参数** `200 OK` (对应 `CultivationProgramRead` 模式，若无匹配则返回 `null`)
 
 ### 6.2 GET `/admin/program` — 管理端读取编辑中培养方案
-获取当前管理员名下正在维护的培养方案。
+按可选查询参数 `program_id` 获取当前管理员名下的指定方案，默认读取最近更新的一份。有草稿时返回草稿。
 
 * **响应参数** `200 OK` (对应 `CultivationProgramRead` 模式，若无配置则返回 `null`)
 
@@ -546,11 +546,14 @@
   | `major` | str | 专业名称 |
   | `class_name`| str | 班级名称 |
   | `courses` | list | 课程节点配置数组 |
+  | `expected_version` | object | 新建时省略。更新时传入编辑时读取的 `program_id` 和 `updated_at`，时间原样回传，保留微秒精度。 |
+
+保存和发布成功后，下一次编辑使用响应中的新版本。方案已变更、已删除或已有方案却未提供版本时返回 `409 Conflict`。请保留本地修改，重新读取方案并核对差异。
 
 ### 6.4 POST `/admin/program/publish` — 发布培养方案
 发布培养方案，使绑定该学段班级的学生可以正式进行画像和路径规划。
 
-* **请求体** 同上 `PUT /admin/program` (对应 `CultivationProgramSaveRequest` 模式)。
+* **请求体** 与保存草稿使用相同的版本校验。发布使用 `CultivationProgramPublishRequest`，`courses` 至少包含一门课程，课程 ID 不得重复。
 
 ---
 
@@ -596,8 +599,12 @@
 ### 7.11 DELETE `/admin/data/users/{uid}/learning-data` — 清空特定学生的学习规划数据
 * **响应**：`204 No Content` (清空其画像、路径以及对应课程大纲)
 
-### 7.12 DELETE `/admin/data/cohorts/{school}/{major}/{class_name}/program` — 清除特定班级的培养方案关联
-* **响应**：`204 No Content`
+### 7.12 DELETE `/admin/data/programs/{program_id}` — 删除指定培养方案
+* 必填查询参数 `expected_updated_at` 使用确认删除时列表中的 `updated_at`，从班级列表操作时使用 `program_updated_at` 和对应的 `program_id`。
+* 成功返回 `204 No Content`。方案已更新或删除时返回 `409 Conflict`，刷新后重新确认。
+
+### 7.13 GET `/admin/data/programs` — 获取全部培养方案
+* 返回 `list[CultivationProgramRead]`，包括当前没有关联账号的班级方案。
 
 ---
 

@@ -171,23 +171,17 @@ def test_concurrent_follow_count_matches_actual_inserts(engine, followers):
             session.add(User(uid=uid, username=uid, identifier=uid))
         session.commit()
 
-    insert_gate = Barrier(2)
-
-    def wait_before_insert(_conn, _cursor, statement, *_args):
-        if statement.startswith("INSERT INTO knowledgegapfollow "):
-            insert_gate.wait(timeout=5)
+    # Both requests must start before either obtains the gap lock.
+    lock_gate = Barrier(2)
 
     def follow(uid: str):
         with Session(engine) as session:
+            lock_gate.wait(timeout=5)
             return follow_knowledge_gap(session, "gap", uid).follow_id
 
-    event.listen(engine, "before_cursor_execute", wait_before_insert)
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            pending = [pool.submit(follow, uid) for uid in followers]
-            ids = {future.result(timeout=10) for future in pending}
-    finally:
-        event.remove(engine, "before_cursor_execute", wait_before_insert)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(follow, uid) for uid in followers]
+        ids = {future.result(timeout=10) for future in pending}
 
     with Session(engine) as session:
         gap = session.get(KnowledgeGap, "gap")

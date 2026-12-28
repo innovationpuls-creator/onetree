@@ -100,6 +100,26 @@ export function getUploadedFileName(answer: unknown): string {
 	return typeof fileName === "string" ? fileName : "";
 }
 
+export function answersMatchAttempt(
+	answers: Record<string, unknown>,
+	attempt: ForestAttempt,
+): boolean {
+	const normalize = (value: unknown): unknown => {
+		if (Array.isArray(value)) return value.map(normalize);
+		if (value && typeof value === "object")
+			return Object.fromEntries(
+				Object.entries(value)
+					.sort(([a], [b]) => a.localeCompare(b))
+					.map(([key, entry]) => [key, normalize(entry)]),
+			);
+		return value;
+	};
+	return (
+		JSON.stringify(normalize(answers)) ===
+		JSON.stringify(normalize(attempt.answers))
+	);
+}
+
 export function buildAiContext(
 	courseNodeId: string,
 	chapterId: string,
@@ -112,6 +132,7 @@ export function buildAiContext(
 		course_node_id: courseNodeId,
 		chapter_id: chapterId,
 		quiz_id: quiz?.quiz_id ?? null,
+		...(attempt ? { attempt_id: attempt.attempt_id } : {}),
 		question_id: question?.question_id ?? null,
 		question,
 		answer,

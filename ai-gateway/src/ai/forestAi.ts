@@ -171,7 +171,7 @@ export async function streamForestAi(input: {
 }): Promise<void> {
 	const { body } = input;
 	const context = asDict(body.active_question_context);
-	const material = await input.backend.getForestMaterial(input.userUid, body.course_node_id, body.chapter_id, body.quiz_id);
+	const material = await input.backend.getForestMaterial(input.userUid, body.course_node_id, body.chapter_id, body.quiz_id, text(context.attempt_id) || undefined);
 	// Server truth when a quiz id is known; otherwise fall back to the client-provided grading result.
 	const submitted = body.quiz_id ? material.submitted : Boolean(context.grading_result);
 	const brief = buildForestBrief(material, body);

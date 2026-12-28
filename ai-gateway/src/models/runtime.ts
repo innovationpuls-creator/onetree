@@ -30,6 +30,7 @@ export interface RuntimeDeps {
 	backend: BackendClient;
 	logger: Logger;
 	ttlMs?: number;
+	maxEntries?: number;
 	builtinOverride?: Provider[];
 	now?: () => number;
 }
@@ -95,7 +96,7 @@ function pickReasoning(model: Model<never>, level: ThinkingLevel): Reasoning | u
 }
 
 export class ModelRuntime {
-	private readonly cache = new Map<string, { expiresAt: number; entry: Promise<UserEntry> }>();
+	private readonly cache = new Map<string, { expiresAt: number; entry: Promise<UserEntry>; timer: NodeJS.Timeout }>();
 	private readonly pending = new Set<Promise<unknown>>();
 	private readonly ttlMs: number;
 	private readonly now: () => number;
@@ -117,14 +118,25 @@ export class ModelRuntime {
 		const entry = this.deps.backend
 			.getModelRuntimeConfig(userUid)
 			.then((config) => this.buildEntry(config));
-		this.cache.set(userUid, { expiresAt: this.now() + this.ttlMs, entry });
-		entry.catch(() => {
-			if (this.cache.get(userUid)?.entry === entry) this.cache.delete(userUid);
-		});
+		this.invalidate(userUid);
+		if (this.cache.size >= (this.deps.maxEntries ?? 512)) {
+			const oldest = this.cache.keys().next();
+			if (!oldest.done) this.invalidate(oldest.value);
+		}
+		const evict = () => {
+			if (this.cache.get(userUid)?.entry === entry) this.invalidate(userUid);
+		};
+		const timer = setTimeout(evict, this.ttlMs);
+		timer.unref();
+		this.cache.set(userUid, { expiresAt: this.now() + this.ttlMs, entry, timer });
+		entry.catch(evict);
 		return entry;
 	}
 
 	invalidate(userUid: string): boolean {
+		const cached = this.cache.get(userUid);
+		if (!cached) return false;
+		clearTimeout(cached.timer);
 		return this.cache.delete(userUid);
 	}
 

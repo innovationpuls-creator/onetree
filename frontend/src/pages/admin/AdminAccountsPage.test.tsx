@@ -270,4 +270,56 @@ describe("AdminAccountsPage", () => {
 		});
 		expect(screen.getByText("王管理员")).toBeTruthy();
 	});
+	it("preserves password whitespace in creation and reset", async () => {
+		stubStoredAuth();
+		const adminApi: AdminAccountApi = {
+			listAccounts: vi.fn().mockResolvedValue([adminAccount, managedAccount]),
+			createAccount: vi.fn().mockResolvedValue({
+				...managedAccount,
+				uid: "new-1",
+				username: "新用户",
+			}),
+			updateAccount: vi.fn(),
+			resetPassword: vi.fn().mockResolvedValue(managedAccount),
+			deleteAccount: vi.fn(),
+			batchAccounts: vi.fn(),
+			importAccounts: vi.fn(),
+			exportAccounts: vi.fn(),
+		};
+		renderAdminPage(adminApi);
+		await screen.findByText("王管理员");
+		fireEvent.click(screen.getByRole("button", { name: "新增账号" }));
+		for (const [label, value] of [
+			["用户名", "新用户"],
+			["登录标识", "new@example.com"],
+			["密码", " secret123 "],
+			["学校", "南山大学"],
+			["专业", "软件工程"],
+			["班级", "一班"],
+		]) {
+			fireEvent.change(screen.getByLabelText(label), { target: { value } });
+		}
+		fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
+		await waitFor(() =>
+			expect(adminApi.createAccount).toHaveBeenCalledWith(
+				"token-1",
+				expect.objectContaining({ password: " secret123 " }),
+			),
+		);
+		await waitFor(() => expect(screen.queryByLabelText("密码")).toBeNull());
+		fireEvent.click(
+			screen.getAllByRole("button", { name: "重置 王管理员 的密码" })[0],
+		);
+		fireEvent.change(screen.getByLabelText("新密码"), {
+			target: { value: " reset123 " },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "保存密码" }));
+		await waitFor(() =>
+			expect(adminApi.resetPassword).toHaveBeenCalledWith(
+				"token-1",
+				"member-1",
+				" reset123 ",
+			),
+		);
+	});
 });

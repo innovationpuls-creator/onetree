@@ -21,3 +21,7 @@
 ## 用户认证状态
 
 `GET /internal/users/{user_uid}/auth-status` 返回账号是否存在、角色、启用状态和 `auth_version`。新签发 JWT 携带同名整数；未携带该字段的历史令牌按版本 0 验证。密码实际变更后版本递增，后端和网关均拒绝版本不一致的令牌。
+
+## 测验答卷复习
+
+读取 Forest 章节材料时可在 `quiz_id` 之外指定 `attempt_id`，对应前端 `active_question_context.attempt_id`。只有该学生、该测验且题目版本匹配的答卷可用于复习。指定的答卷无效时返回未提交状态，省略答卷 ID 时沿用最近一次答卷。编辑中的草稿不传测验或答卷 ID。

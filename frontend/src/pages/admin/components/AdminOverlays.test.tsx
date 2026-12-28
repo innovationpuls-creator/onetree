@@ -5,6 +5,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "../../../types/auth";
 import type { BranchCourseNode } from "../../../types/branch";
@@ -103,6 +104,27 @@ describe("admin overlays", () => {
 
 		fireEvent.keyDown(document, { key: "Escape" });
 		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps newlines and spaces while editing course points", () => {
+		function Editor() {
+			const [current, setCurrent] = React.useState(course);
+			return (
+				<ProgramDetailDrawer
+					course={current}
+					onClose={() => {}}
+					onUpdateCourse={setCurrent}
+				/>
+			);
+		}
+		render(<Editor />);
+		const points = screen.getByLabelText(
+			"核心要点 (每行一个)",
+		) as HTMLTextAreaElement;
+		fireEvent.change(points, { target: { value: "first item\n" } });
+		expect(points.value).toBe("first item\n");
+		fireEvent.change(points, { target: { value: "first item\nsecond item " } });
+		expect(points.value).toBe("first item\nsecond item ");
 	});
 
 	it("makes the course drawer semantic, focusable, and dismissible with Escape", async () => {

@@ -8,6 +8,7 @@ from sqlalchemy import (
     Column,
     Computed,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -622,6 +623,14 @@ class UserCustomModel(SQLModel, table=True):
     __table_args__ = (
         UniqueConstraint(
             "user_uid", "provider_id", "model_id", name="uq_user_custom_model"
+        ),
+        ForeignKeyConstraint(
+            ["user_uid", "provider_id"],
+            ["user_model_provider.user_uid", "user_model_provider.provider_id"],
+            name="fk_custom_model_provider",
+            ondelete="CASCADE",
+            deferrable=True,
+            initially="DEFERRED",
         ),
     )
 

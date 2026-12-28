@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { ModelRuntime } from "../src/models/runtime.js";
 import type { RuntimeConfig, RuntimeCustomModel, RuntimeProvider } from "../src/models/types.js";
@@ -265,4 +265,24 @@ describe("catalog", () => {
 		expect(openai.models[0]).toHaveProperty("vision");
 		expect(openai.models[0]).toHaveProperty("context_window");
 	});
+});
+
+it("evicts idle model entries and bounds distinct users without stale timers deleting replacements", async () => {
+	const { backend } = setup();
+	vi.useFakeTimers();
+	try {
+		const runtime = new ModelRuntime({ backend, logger: createLogger(() => {}), ttlMs: 1000, maxEntries: 1 });
+		await runtime.getEntry(EMPTY_USER);
+		await runtime.getEntry(USER);
+		expect(runtime.invalidate(EMPTY_USER)).toBe(false);
+		vi.advanceTimersByTime(500);
+		runtime.invalidate(USER);
+		const replacement = await runtime.getEntry(USER);
+		vi.advanceTimersByTime(501);
+		expect(await runtime.getEntry(USER)).toBe(replacement);
+		vi.advanceTimersByTime(500);
+		expect(runtime.invalidate(USER)).toBe(false);
+	} finally {
+		vi.useRealTimers();
+	}
 });

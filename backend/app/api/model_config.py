@@ -38,7 +38,8 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
     router = APIRouter(prefix="/api/model-config", tags=["model-config"])
     get_current_user = create_get_current_user(session_dependency)
 
-    def _invalidate(request: Request, user_uid: str) -> None:
+    def _invalidate(request: Request, user_uid: str, session: Session) -> None:
+        session.close()
         _gateway(request).invalidate_user_model_config(user_uid)
 
     @router.get("", response_model=ModelConfigView)
@@ -59,8 +60,9 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
     ) -> ProviderView:
         cipher = _cipher(request)
         row = service.upsert_provider(session, user.uid, provider_id, payload, cipher)
-        _invalidate(request, user.uid)
-        return service.provider_view(row, cipher)
+        view = service.provider_view(row, cipher)
+        _invalidate(request, user.uid, session)
+        return view
 
     @router.delete("/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
     def remove_provider(
@@ -71,7 +73,7 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
     ) -> None:
         if not service.delete_provider(session, user.uid, provider_id):
             raise HTTPException(status_code=404, detail="Provider 不存在")
-        _invalidate(request, user.uid)
+        _invalidate(request, user.uid, session)
 
     @router.put("/custom-models", response_model=CustomModelView)
     def put_custom_model(
@@ -81,8 +83,9 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
         session: Session = Depends(session_dependency),
     ) -> CustomModelView:
         row = service.upsert_custom_model(session, user.uid, payload)
-        _invalidate(request, user.uid)
-        return service.custom_model_view(row)
+        view = service.custom_model_view(row)
+        _invalidate(request, user.uid, session)
+        return view
 
     @router.delete(
         "/custom-models/{model_row_id}", status_code=status.HTTP_204_NO_CONTENT
@@ -95,7 +98,7 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
     ) -> None:
         if not service.delete_custom_model(session, user.uid, model_row_id):
             raise HTTPException(status_code=404, detail="自定义模型不存在")
-        _invalidate(request, user.uid)
+        _invalidate(request, user.uid, session)
 
     @router.put("/preferences", response_model=PreferencesView)
     def put_preferences(
@@ -106,8 +109,9 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
     ) -> PreferencesView:
         service.validate_preferences(session, user, payload, _gateway(request))
         row = service.save_preferences(session, user.uid, payload)
-        _invalidate(request, user.uid)
-        return service._preferences_view(row)
+        view = service._preferences_view(row)
+        _invalidate(request, user.uid, session)
+        return view
 
     @router.patch("/quick-switch", response_model=PreferencesView)
     def patch_quick_switch(
@@ -117,8 +121,9 @@ def create_model_config_router(session_dependency: SessionDependency) -> APIRout
         session: Session = Depends(session_dependency),
     ) -> PreferencesView:
         row = service.apply_quick_switch(session, user, payload, _gateway(request))
-        _invalidate(request, user.uid)
-        return service._preferences_view(row)
+        view = service._preferences_view(row)
+        _invalidate(request, user.uid, session)
+        return view
 
     @router.get("/usage", response_model=UsageSummary)
     def get_usage(

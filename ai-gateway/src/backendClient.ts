@@ -435,6 +435,7 @@ export interface BackendClient {
 		courseNodeId: string,
 		chapterId: string,
 		quizId: string | null,
+		attemptId?: string,
 	): Promise<ForestMaterial>;
 	getReportContext(userUid: string): Promise<ReportContextView>;
 	readReportEvidence(
@@ -700,9 +701,9 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
 		async saveSectionResource(userUid, courseId, sectionId, body) {
 			await request(`${sectionBase(userUid, courseId, sectionId)}/resources`, { method: "PUT", body });
 		},
-		getForestMaterial: (userUid, courseNodeId, chapterId, quizId) =>
+		getForestMaterial: (userUid, courseNodeId, chapterId, quizId, attemptId) =>
 			request<ForestMaterial>(
-				`/internal/forest/chapters/${encodeURIComponent(courseNodeId)}/${encodeURIComponent(chapterId)}/material?user_uid=${encodeURIComponent(userUid)}${quizId ? `&quiz_id=${encodeURIComponent(quizId)}` : ""}`,
+				`/internal/forest/chapters/${encodeURIComponent(courseNodeId)}/${encodeURIComponent(chapterId)}/material?user_uid=${encodeURIComponent(userUid)}${quizId ? `&quiz_id=${encodeURIComponent(quizId)}` : ""}${attemptId ? `&attempt_id=${encodeURIComponent(attemptId)}` : ""}`,
 			),
 		getReportContext: (userUid) =>
 			request<ReportContextView>(`/internal/canopy/${encodeURIComponent(userUid)}/report-context`, { timeoutMs: 30_000 }),

@@ -14,6 +14,7 @@ from app.schemas import (
     AdminAccountImportResponse,
     AdminAccountPasswordRequest,
     AdminAccountUpdateRequest,
+    CultivationProgramPublishRequest,
     CultivationProgramRead,
     CultivationProgramSaveRequest,
     UserRead,
@@ -30,7 +31,6 @@ from app.services.admin_account_service import (
 )
 from app.services.cultivation_program_service import (
     get_program_for_admin,
-    publish_program_for_admin,
     save_program_for_admin,
 )
 
@@ -53,10 +53,11 @@ def _register_program_routes(
 ) -> None:
     @router.get("/program", response_model=CultivationProgramRead | None)
     def read_program(
+        program_id: str | None = None,
         current_user: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> CultivationProgramRead | None:
-        return get_program_for_admin(session, current_user)
+        return get_program_for_admin(session, current_user, program_id)
 
     @router.put("/program", response_model=CultivationProgramRead)
     def save_program(
@@ -64,29 +65,15 @@ def _register_program_routes(
         current_user: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> CultivationProgramRead:
-        return save_program_for_admin(
-            session,
-            current_user,
-            payload.courses,
-            payload.school,
-            payload.major,
-            payload.class_name,
-        )
+        return save_program_for_admin(session, current_user, payload)
 
     @router.post("/program/publish", response_model=CultivationProgramRead)
     def publish_program(
-        payload: CultivationProgramSaveRequest,
+        payload: CultivationProgramPublishRequest,
         current_user: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> CultivationProgramRead:
-        return publish_program_for_admin(
-            session,
-            current_user,
-            payload.courses,
-            payload.school,
-            payload.major,
-            payload.class_name,
-        )
+        return save_program_for_admin(session, current_user, payload, publish=True)
 
 
 def create_admin_router(session_dependency: SessionDependency) -> APIRouter:

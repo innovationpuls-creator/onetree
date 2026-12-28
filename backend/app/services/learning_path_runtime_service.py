@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
+from app.models import Textbook
 from app.orchestration.source_mode import (
     GENERAL,
     course_source_issue,
@@ -236,6 +237,22 @@ def save_year_path(
         )
         if stale_path or unconfirmed:
             raise PathImpactChanged(impact)
+        previous_courses = get_grade_courses(previous, grade_year)
+        kept = {source_identity(course) for course in previous_courses}
+        textbook_ids = {
+            course_source_of(course)["source_textbook_id"]
+            for course in upcoming
+            if source_identity(course) not in kept
+            and course_source_of(course)["source_textbook_id"]
+        }
+        if textbook_ids:
+            session.exec(
+                select(Textbook.textbook_id)
+                .where(Textbook.textbook_id.in_(textbook_ids))
+                .order_by(Textbook.textbook_id)
+                .with_for_update(read=True)
+            ).all()
+        _validate_new_bindings(session, upcoming, previous_courses)
         path = {
             key: value for key, value in path.items() if key != "_base_path_version"
         }

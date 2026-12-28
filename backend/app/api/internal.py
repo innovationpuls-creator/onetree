@@ -722,12 +722,16 @@ def create_internal_router(  # noqa: C901
 
     @router.get("/forest/chapters/{course_node_id}/{chapter_id}/material")
     def forest_chapter_material(
-        course_node_id: str, chapter_id: str, user_uid: str, quiz_id: str | None = None
+        course_node_id: str,
+        chapter_id: str,
+        user_uid: str,
+        quiz_id: str | None = None,
+        attempt_id: str | None = None,
     ) -> dict:
         return _resource_call(
             user_uid,
             lambda s: forest_ai_service.forest_material(
-                s, user_uid, course_node_id, chapter_id, quiz_id
+                s, user_uid, course_node_id, chapter_id, quiz_id, attempt_id
             ),
         )
 

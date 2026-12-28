@@ -23,7 +23,6 @@ from app.schemas import DataCohortRead, DataOverviewResponse, UserLearningDataRe
 from app.services.admin_account_service import delete_user_learning_data
 from app.services.auth_service import to_user_read
 from app.services.cultivation_program_service import (
-    delete_program_for_cohort,
     to_program_read,
 )
 from app.services.profile_service import public_profile
@@ -126,6 +125,7 @@ def list_data_cohorts(session: Session) -> list[DataCohortRead]:
                 student_count=int(student_count_value),
                 admin_count=int(admin_count_value),
                 has_program=program_id is not None,
+                program_id=program_id,
                 program_admin_name=admin_name if program_id is not None else None,
                 program_updated_at=(
                     program_updated_at if program_id is not None else None
@@ -208,12 +208,6 @@ def delete_learning_data_for_user(session: Session, uid: str) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在")
     delete_user_learning_data(session, uid)
     session.commit()
-
-
-def delete_program_for_data_cohort(
-    session: Session, school: str, major: str, class_name: str
-) -> None:
-    delete_program_for_cohort(session, school, major, class_name)
 
 
 def _model_dict(row: Any) -> dict:

@@ -91,6 +91,7 @@ const cohortWithProgram: DataCohort = {
 	student_count: 1,
 	admin_count: 1,
 	has_program: true,
+	program_id: "program-a",
 	program_admin_name: "admin",
 	program_updated_at: "2026-06-02T00:00:00Z",
 };
@@ -166,7 +167,7 @@ function createAdminDataApi(
 		programs: vi.fn().mockResolvedValue([]),
 		userLearningData: vi.fn().mockResolvedValue(learningDataA),
 		deleteUserLearningData: vi.fn().mockResolvedValue(undefined),
-		deleteCohortProgram: vi.fn().mockResolvedValue(undefined),
+		deleteProgram: vi.fn().mockResolvedValue(undefined),
 		...overrides,
 	};
 }
@@ -450,13 +451,42 @@ describe("AdminDataPage", () => {
 		});
 	});
 
+	it("can delete a program without a corresponding account cohort", async () => {
+		stubStoredAuth();
+		const version = {
+			program_id: "orphan",
+			updated_at: "2026-06-01T09:00:00.123456",
+		};
+		const api = createAdminDataApi({
+			cohorts: vi.fn().mockResolvedValue([]),
+			programs: vi.fn().mockResolvedValue([
+				{
+					...version,
+					school: "南山大学",
+					major: "软件工程",
+					class_name: "一班/二班",
+					admin_name: "admin",
+					courses: [],
+				},
+			]),
+		});
+		renderDataPage(createAdminApi(), api);
+		fireEvent.click(screen.getByRole("tab", { name: "人培方案" }));
+		fireEvent.click(await screen.findByRole("button", { name: "删除方案" }));
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain("南山大学 / 软件工程 / 一班/二班");
+		fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(api.deleteProgram).toHaveBeenCalledWith("token-1", version);
+	});
+
 	it("requires confirmation naming the cohort before deleting a class program and closes modal on error", async () => {
 		stubStoredAuth();
-		const deleteCohortProgram = vi
+		const deleteProgram = vi
 			.fn()
 			.mockResolvedValueOnce(undefined)
 			.mockRejectedValueOnce(new Error("人培方案删除异常"));
-		const adminDataApi = createAdminDataApi({ deleteCohortProgram });
+		const adminDataApi = createAdminDataApi({ deleteProgram });
 		renderDataPage(createAdminApi(), adminDataApi);
 
 		fireEvent.click(screen.getByRole("tab", { name: "组织班级" }));
@@ -474,7 +504,7 @@ describe("AdminDataPage", () => {
 		expect(dialog.textContent).toContain("南山大学 / 软件工程 / 一班");
 
 		fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-		expect(deleteCohortProgram).not.toHaveBeenCalled();
+		expect(deleteProgram).not.toHaveBeenCalled();
 
 		fireEvent.click(within(list).getByRole("button", { name: "删除方案" }));
 		fireEvent.click(
@@ -484,10 +514,10 @@ describe("AdminDataPage", () => {
 		);
 
 		await waitFor(() => {
-			expect(deleteCohortProgram).toHaveBeenCalledWith(
-				"token-1",
-				cohortWithProgram,
-			);
+			expect(deleteProgram).toHaveBeenCalledWith("token-1", {
+				program_id: "program-a",
+				updated_at: cohortWithProgram.program_updated_at,
+			});
 			expect(screen.queryByRole("dialog")).toBeNull();
 		});
 
