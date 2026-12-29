@@ -95,10 +95,10 @@ def create_admin_router(session_dependency: SessionDependency) -> APIRouter:
     )
     def create(
         payload: AdminAccountCreateRequest,
-        _: User = Depends(require_admin),
+        current_user: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> UserRead:
-        return create_account(session, payload)
+        return create_account(session, payload, current_user)
 
     @router.post("/accounts/batch", response_model=list[UserRead])
     def batch(
@@ -143,7 +143,7 @@ def create_admin_router(session_dependency: SessionDependency) -> APIRouter:
         current_user: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> UserRead:
-        return reset_account_password(session, uid, payload.password)
+        return reset_account_password(session, uid, payload.password, current_user)
 
     @router.delete("/accounts/{uid}", status_code=status.HTTP_204_NO_CONTENT)
     def delete(

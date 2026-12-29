@@ -60,7 +60,10 @@ def list_accounts(session: Session) -> list[UserRead]:
     return [to_user_read(user) for user in users]
 
 
-def create_account(session: Session, payload: AdminAccountCreateRequest) -> UserRead:
+def create_account(
+    session: Session, payload: AdminAccountCreateRequest, current_user: User
+) -> UserRead:
+    _lock_admin_mutation(session, current_user)
     if find_user(session, payload.identifier):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -166,9 +169,15 @@ def update_account(
     return to_user_read(user)
 
 
-def reset_account_password(session: Session, uid: str, password: str) -> UserRead:
+def reset_account_password(
+    session: Session, uid: str, password: str, current_user: User
+) -> UserRead:
+    _lock_admin_mutation(session, current_user)
     user = session.exec(
-        select(User).where(User.uid == uid).with_for_update()
+        select(User)
+        .where(User.uid == uid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在")
