@@ -1714,3 +1714,290 @@ def test_legacy_phone_survives_admin_edit_but_cannot_be_assigned(tmp_path, monke
     assert client.put(url, headers=headers, json=payload).status_code == 200
     payload["identifier"] = "13９１２３４５６７８"
     assert client.put(url, headers=headers, json=payload).status_code == 422
+
+
+def _wait_for_advisory_lock_waiter(
+    session: Session, pid: int, timeout: float = 10.0
+) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        waiting = session.execute(
+            text(
+                "SELECT 1 FROM pg_locks "
+                "WHERE locktype = 'advisory' "
+                "AND NOT granted "
+                "AND pid = :pid "
+                "AND database = ("
+                "SELECT oid FROM pg_database WHERE datname = current_database()"
+                ") LIMIT 1"
+            ),
+            {"pid": pid},
+        ).first()
+        if waiting is not None:
+            return
+        time.sleep(0.01)
+    raise AssertionError(
+        f"Timed out waiting for pid {pid} on admin mutation advisory lock"
+    )
+
+
+@pytest.mark.parametrize("operation", ["reset_password", "create_account"])
+@pytest.mark.parametrize(
+    "revocation",
+    ["auth_version", "demoted", "deactivated", "deleted"],
+)
+def test_reset_password_and_create_reject_stale_actor_after_lock(
+    tmp_path: Path, monkeypatch, operation: str, revocation: str
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.services import admin_account_service
+
+    client = make_client(tmp_path, monkeypatch)
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    bootstrap_headers = {
+        "Authorization": f"Bearer {login_token(client, '13297540721', '123456')}"
+    }
+    actor_info = client.post(
+        "/api/admin/accounts",
+        headers=bootstrap_headers,
+        json={
+            "username": "acting-admin",
+            "identifier": "acting-admin@example.com",
+            "password": "actor-password-123",
+            "role": "admin",
+            "is_active": True,
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    ).json()
+    target_info = client.post(
+        "/api/admin/accounts",
+        headers=bootstrap_headers,
+        json={
+            "username": "target-admin",
+            "identifier": "target-admin@example.com",
+            "password": "target-password-123",
+            "role": "admin",
+            "is_active": True,
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    ).json()
+    actor_token = login_token(client, "acting-admin@example.com", "actor-password-123")
+    actor_headers = {"Authorization": f"Bearer {actor_token}"}
+    with Session(engine) as session:
+        before_target = session.get(User, target_info["uid"])
+        assert before_target is not None
+        target_snapshot = (
+            before_target.password_hash,
+            before_target.auth_version,
+            before_target.updated_at,
+        )
+        initial_identifiers = set(session.exec(select(User.identifier)).all())
+
+    def send_request():
+        if operation == "reset_password":
+            return client.put(
+                f"/api/admin/accounts/{target_info['uid']}/password",
+                headers=actor_headers,
+                json={"password": "hijacked-password-999"},
+            )
+        return client.post(
+            "/api/admin/accounts",
+            headers=actor_headers,
+            json={
+                "username": "rogue-account",
+                "identifier": "rogue-account@example.com",
+                "password": "rogue-password-999",
+                "role": "student",
+                "is_active": True,
+                "school": "学校",
+                "major": "专业",
+                "class_name": "一班",
+            },
+        )
+
+    entered = Event()
+    request_pid: list[int] = []
+    original_lock = admin_account_service._lock_admin_mutation
+
+    def track_lock_entry(session: Session, actor: User) -> None:
+        if actor.uid == actor_info["uid"]:
+            request_pid.append(
+                session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            )
+            entered.set()
+        original_lock(session, actor)
+
+    monkeypatch.setattr(admin_account_service, "_lock_admin_mutation", track_lock_entry)
+
+    with Session(engine) as blocker:
+        blocker.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('onetree.admin_membership'))")
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(send_request)
+            try:
+                assert entered.wait(10), "Request never reached _lock_admin_mutation"
+                _wait_for_advisory_lock_waiter(blocker, request_pid[0])
+                assert not future.done()
+                row = blocker.get(User, actor_info["uid"])
+                assert row is not None
+                if revocation == "auth_version":
+                    row.auth_version += 1
+                elif revocation == "demoted":
+                    row.role = "student"
+                elif revocation == "deactivated":
+                    row.is_active = False
+                elif revocation == "deleted":
+                    blocker.delete(row)
+                blocker.commit()
+            except Exception:
+                blocker.rollback()
+                raise
+            response = future.result(timeout=10)
+
+    assert response.status_code == 403
+    expected_identifiers = (
+        initial_identifiers - {"acting-admin@example.com"}
+        if revocation == "deleted"
+        else initial_identifiers
+    )
+    with Session(engine) as session:
+        after_target = session.get(User, target_info["uid"])
+        assert after_target is not None
+        assert (
+            after_target.password_hash,
+            after_target.auth_version,
+            after_target.updated_at,
+        ) == target_snapshot
+        assert set(session.exec(select(User.identifier)).all()) == expected_identifiers
+
+
+def test_create_account_checks_stale_actor_before_duplicate_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from fastapi import HTTPException
+
+    from app.schemas import AdminAccountCreateRequest
+    from app.services.admin_account_service import create_account
+
+    client = make_client(tmp_path, monkeypatch)
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    bootstrap_headers = {
+        "Authorization": f"Bearer {login_token(client, '13297540721', '123456')}"
+    }
+    actor_info = client.post(
+        "/api/admin/accounts",
+        headers=bootstrap_headers,
+        json={
+            "username": "acting-admin",
+            "identifier": "acting-create-admin@example.com",
+            "password": "actor-password-123",
+            "role": "admin",
+            "is_active": True,
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    ).json()
+    with Session(engine) as session:
+        stale_actor = session.get(User, actor_info["uid"])
+        assert stale_actor is not None
+        session.expunge(stale_actor)
+    with Session(engine) as session:
+        row = session.get(User, actor_info["uid"])
+        assert row is not None
+        row.auth_version += 1
+        session.add(row)
+        session.commit()
+    with Session(engine) as session:
+        with pytest.raises(HTTPException) as exc_info:
+            create_account(
+                session,
+                AdminAccountCreateRequest(
+                    username="duplicate",
+                    identifier="13297540721",
+                    password="new-password-123",
+                    role="student",
+                    is_active=True,
+                    school="学校",
+                    major="专业",
+                    class_name="一班",
+                ),
+                stale_actor,
+            )
+    assert exc_info.value.status_code == 403
+
+
+def test_reset_account_password_refreshes_stale_target_row(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from app.services.admin_account_service import reset_account_password
+
+    client = make_client(tmp_path, monkeypatch)
+    engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
+    headers = {
+        "Authorization": f"Bearer {login_token(client, '13297540721', '123456')}"
+    }
+    target = client.post(
+        "/api/admin/accounts",
+        headers=headers,
+        json={
+            "username": "stale-target",
+            "identifier": "stale-target@example.com",
+            "password": "initial-password-123",
+            "role": "student",
+            "is_active": True,
+            "school": "学校",
+            "major": "专业",
+            "class_name": "一班",
+        },
+    ).json()
+
+    with Session(engine) as session:
+        actor = session.exec(select(User).where(User.identifier == "13297540721")).one()
+        # Prime the session identity map with the initial password and auth_version.
+        cached_target = session.get(User, target["uid"])
+        assert cached_target is not None
+        initial_version = cached_target.auth_version
+
+        with Session(engine) as concurrent:
+            concurrent_actor = concurrent.exec(
+                select(User).where(User.identifier == "13297540721")
+            ).one()
+            reset_account_password(
+                concurrent,
+                target["uid"],
+                "concurrent-password-456",
+                concurrent_actor,
+            )
+
+        # Without populate_existing=True, this would verify against the cached
+        # initial hash and skip re-hashing and bumping auth_version.
+        reset_account_password(
+            session,
+            target["uid"],
+            "initial-password-123",
+            actor,
+        )
+
+    with Session(engine) as session:
+        after = session.get(User, target["uid"])
+        assert after is not None
+        assert after.auth_version == initial_version + 2
+    login_token(client, "stale-target@example.com", "initial-password-123")
+    failed = client.post(
+        "/api/auth/login",
+        json={
+            "account": "stale-target@example.com",
+            "password": "concurrent-password-456",
+        },
+    )
+    assert failed.status_code == 401
