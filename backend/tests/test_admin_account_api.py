@@ -1716,7 +1716,9 @@ def test_legacy_phone_survives_admin_edit_but_cannot_be_assigned(tmp_path, monke
     assert client.put(url, headers=headers, json=payload).status_code == 422
 
 
-def _wait_for_advisory_lock_waiter(session: Session, timeout: float = 10.0) -> None:
+def _wait_for_advisory_lock_waiter(
+    session: Session, pid: int, timeout: float = 10.0
+) -> None:
     import time
 
     deadline = time.monotonic() + timeout
@@ -1726,16 +1728,19 @@ def _wait_for_advisory_lock_waiter(session: Session, timeout: float = 10.0) -> N
                 "SELECT 1 FROM pg_locks "
                 "WHERE locktype = 'advisory' "
                 "AND NOT granted "
-                "AND pid <> pg_backend_pid() "
+                "AND pid = :pid "
                 "AND database = ("
                 "SELECT oid FROM pg_database WHERE datname = current_database()"
                 ") LIMIT 1"
-            )
+            ),
+            {"pid": pid},
         ).first()
         if waiting is not None:
             return
         time.sleep(0.01)
-    raise AssertionError("Timed out waiting for admin mutation advisory lock waiter")
+    raise AssertionError(
+        f"Timed out waiting for pid {pid} on admin mutation advisory lock"
+    )
 
 
 @pytest.mark.parametrize("operation", ["reset_password", "create_account"])
@@ -1747,6 +1752,9 @@ def test_reset_password_and_create_reject_stale_actor_after_lock(
     tmp_path: Path, monkeypatch, operation: str, revocation: str
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.services import admin_account_service
 
     client = make_client(tmp_path, monkeypatch)
     engine = create_engine(postgresql_test_url(tmp_path, "admin-test"))
@@ -1815,6 +1823,20 @@ def test_reset_password_and_create_reject_stale_actor_after_lock(
             },
         )
 
+    entered = Event()
+    request_pid: list[int] = []
+    original_lock = admin_account_service._lock_admin_mutation
+
+    def track_lock_entry(session: Session, actor: User) -> None:
+        if actor.uid == actor_info["uid"]:
+            request_pid.append(
+                session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            )
+            entered.set()
+        original_lock(session, actor)
+
+    monkeypatch.setattr(admin_account_service, "_lock_admin_mutation", track_lock_entry)
+
     with Session(engine) as blocker:
         blocker.execute(
             text("SELECT pg_advisory_xact_lock(hashtext('onetree.admin_membership'))")
@@ -1822,7 +1844,9 @@ def test_reset_password_and_create_reject_stale_actor_after_lock(
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(send_request)
             try:
-                _wait_for_advisory_lock_waiter(blocker)
+                assert entered.wait(10), "Request never reached _lock_admin_mutation"
+                _wait_for_advisory_lock_waiter(blocker, request_pid[0])
+                assert not future.done()
                 row = blocker.get(User, actor_info["uid"])
                 assert row is not None
                 if revocation == "auth_version":
