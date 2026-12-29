@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import copy
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from sqlalchemy import text
 from sqlmodel import Session, select
 
 from app.database import DEMO_USER_UID
 from app.models import (
     ChapterProgress,
     ChapterQuiz,
+    KnowledgeGap,
+    KnowledgeGapFollow,
+    KnowledgeGapNotice,
     Textbook,
     TextbookSectionContent,
 )
+from app.services import knowledge_base_service, learning_path_runtime_service
 from app.services.course_identity import match_courses, source_identity
-from app.services.knowledge_base_service import validate_course_textbook_binding
+from app.services.knowledge_base_service import (
+    publish_textbook,
+    validate_course_textbook_binding,
+)
+from app.services.learning_path_runtime_service import save_year_path
 from app.services.learning_path_service import get_year_learning_path
 from app.services.student_lock import lock_student
 from tests.test_internal_learning_path_api import (  # noqa: F401
@@ -127,6 +138,119 @@ def test_save_waits_for_a_running_submission_and_sees_it(ctx) -> None:  # noqa: 
     worker.join(timeout=10)
     assert responses[0].status_code == 409
     assert _content_ids(engine)["quizzes"] == {course_id}
+
+
+def test_save_year_path_and_publish_textbook_do_not_deadlock(
+    ctx,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """save_year_path holds the student lock while waiting on Textbook FOR SHARE;
+    publish_textbook holds Textbook FOR UPDATE and inserts KnowledgeGapNotice
+    (FK FOR KEY SHARE on User). With FOR NO KEY UPDATE both commit cleanly."""
+    client, engine = ctx
+    intake = _confirmed_intake()
+    path, confirmed = _planned(client, intake)
+
+    with Session(engine) as session:
+        session.add(
+            KnowledgeGap(
+                gap_id="gap-ds",
+                normalized_topic="数据结构",
+                status="open",
+            )
+        )
+        session.flush()
+        session.add(
+            KnowledgeGapFollow(
+                follow_id="follow-ds",
+                gap_id="gap-ds",
+                user_uid=DEMO_USER_UID,
+            )
+        )
+        session.commit()
+
+    real_lock_student = learning_path_runtime_service.lock_student
+    real_lock_textbook = knowledge_base_service.lock_textbook_for_update
+    student_locked = threading.Event()
+    publish_locked_textbook = threading.Event()
+    save_pid: list[int] = []
+
+    def paused_lock_student(session: Session, user_uid: str) -> None:
+        real_lock_student(session, user_uid)
+        save_pid.append(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+        student_locked.set()
+        assert publish_locked_textbook.wait(timeout=5)
+
+    def paused_lock_textbook(session: Session, textbook_id: str) -> Textbook | None:
+        assert student_locked.wait(timeout=5)
+        book = real_lock_textbook(session, textbook_id)
+        publish_locked_textbook.set()
+        deadline = time.monotonic() + 5
+        with Session(engine) as observer:
+            while time.monotonic() < deadline:
+                wait_event_type = observer.execute(
+                    text(
+                        "SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid"
+                    ),
+                    {"pid": save_pid[0]},
+                ).scalar_one_or_none()
+                if wait_event_type == "Lock":
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError(
+                    "save_year_path never blocked on Textbook FOR SHARE"
+                )
+        return book
+
+    monkeypatch.setattr(
+        learning_path_runtime_service, "lock_student", paused_lock_student
+    )
+    monkeypatch.setattr(
+        knowledge_base_service, "lock_textbook_for_update", paused_lock_textbook
+    )
+
+    def run_save() -> dict:
+        with Session(engine) as session:
+            return save_year_path(
+                session,
+                DEMO_USER_UID,
+                "year_3",
+                intake["learning_topic"],
+                path,
+                impact_fingerprint=confirmed,
+            )
+
+    def run_publish() -> Textbook:
+        with Session(engine) as session:
+            return publish_textbook(session, "textbook-1")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        save_future = pool.submit(run_save)
+        publish_future = pool.submit(run_publish)
+        try:
+            saved_path = save_future.result(timeout=15)
+            published = publish_future.result(timeout=15)
+        finally:
+            student_locked.set()
+            publish_locked_textbook.set()
+
+    assert saved_path["grade_plans"]["year_3"]["course_nodes"]
+    assert published.student_availability_status == "published"
+    with Session(engine) as session:
+        stored_path = get_year_learning_path(session, DEMO_USER_UID, "year_3")
+        assert stored_path is not None
+        gap = session.get(KnowledgeGap, "gap-ds")
+        assert gap is not None
+        assert gap.status == "resolved"
+        assert gap.resolved_textbook_id == "textbook-1"
+        notice = session.exec(
+            select(KnowledgeGapNotice).where(
+                KnowledgeGapNotice.gap_id == "gap-ds",
+                KnowledgeGapNotice.user_uid == DEMO_USER_UID,
+            )
+        ).one()
+        assert notice.notice_type == "knowledge_gap_resolved"
 
 
 def test_an_older_plan_cannot_overwrite_a_newer_one(ctx) -> None:  # noqa: F811
