@@ -320,6 +320,30 @@ def get_queued_knowledge_base_ingestion_job(
     return job
 
 
+def _find_existing_confirmed_job(
+    session: Session,
+    existing: Textbook,
+    source_id: str,
+) -> KnowledgeBaseIngestionJob | None:
+    if existing.source_id != source_id:
+        raise ValueError("该教材已归属于其他来源，请查看已有教材。")
+    job = session.exec(
+        select(KnowledgeBaseIngestionJob)
+        .where(
+            KnowledgeBaseIngestionJob.textbook_id == existing.textbook_id,
+            KnowledgeBaseIngestionJob.job_type == "agent_organize",
+        )
+        .order_by(KnowledgeBaseIngestionJob.created_at.desc())
+    ).first()
+    if job is not None:
+        return job
+    reason = textbook_ingestion_block_reason(existing)
+    if reason is not None:
+        session.rollback()
+        raise TextbookIngestionBlockedError(reason)
+    return None
+
+
 def confirm_textbook_source_result(
     session: Session,
     source_result: KnowledgeBaseSourceResult,
@@ -331,19 +355,12 @@ def confirm_textbook_source_result(
     if source is None or not is_source_admitted_for_primary_textbook(source):
         raise ValueError("教材来源未通过准入校验。")
     existing = session.exec(
-        select(Textbook).where(Textbook.download_url == source_result.source_url)
+        select(Textbook)
+        .where(Textbook.download_url == source_result.source_url)
+        .execution_options(populate_existing=True)
     ).first()
     if existing is not None:
-        if existing.source_id != source_id:
-            raise ValueError("该教材已归属于其他来源，请查看已有教材。")
-        job = session.exec(
-            select(KnowledgeBaseIngestionJob)
-            .where(
-                KnowledgeBaseIngestionJob.textbook_id == existing.textbook_id,
-                KnowledgeBaseIngestionJob.job_type == "agent_organize",
-            )
-            .order_by(KnowledgeBaseIngestionJob.created_at.desc())
-        ).first()
+        job = _find_existing_confirmed_job(session, existing, source_id)
         if job is not None:
             return existing, job
     session.rollback()
@@ -366,18 +383,10 @@ def confirm_textbook_source_result(
         select(Textbook)
         .where(Textbook.download_url == source_result.source_url)
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
     if existing is not None:
-        if existing.source_id != source_id:
-            raise ValueError("该教材已归属于其他来源，请查看已有教材。")
-        job = session.exec(
-            select(KnowledgeBaseIngestionJob)
-            .where(
-                KnowledgeBaseIngestionJob.textbook_id == existing.textbook_id,
-                KnowledgeBaseIngestionJob.job_type == "agent_organize",
-            )
-            .order_by(KnowledgeBaseIngestionJob.created_at.desc())
-        ).first()
+        job = _find_existing_confirmed_job(session, existing, source_id)
         if job is None:
             job = _add_ingestion_job(session, existing.textbook_id, triggered_by_uid)
         session.commit()

@@ -1689,3 +1689,291 @@ def test_concurrent_confirm_creates_one_textbook_and_job(
         == responses[1].json()["textbook"]["textbook_id"]
     )
     assert responses[0].json()["job"]["job_id"] == responses[1].json()["job"]["job_id"]
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_detail"),
+    [
+        ("published", "已发布"),
+        ("approved_draft", "大纲已确认"),
+        ("archived", "已归档"),
+        ("unpublished", "已下架"),
+    ],
+)
+def test_confirm_source_result_rejects_protected_textbook_without_prior_job(
+    tmp_path: Path,
+    monkeypatch,
+    case: str,
+    expected_detail: str,
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    headers = admin_headers(client)
+    source_id = "source-open-textbook"
+    source_url = f"https://opendatastructures.org/protected-{case}.pdf"
+    textbook_id = f"textbook-protected-{case}"
+    client.post(
+        "/api/admin/knowledge-base/sources",
+        headers=headers,
+        json=admitted_source_payload(source_id=source_id),
+    )
+    payload = structured_textbook_payload(
+        textbook_id=textbook_id,
+        source_id=source_id,
+        outline_review_status="approved",
+    )
+    payload["textbook"]["download_url"] = source_url  # type: ignore[index]
+    payload["textbook"]["file_asset_url"] = source_url  # type: ignore[index]
+    created = client.post(
+        "/api/admin/knowledge-base/textbooks",
+        headers=headers,
+        json=payload,
+    )
+    assert created.status_code == 201
+
+    if case in {"published", "unpublished"}:
+        published = client.post(
+            f"/api/admin/knowledge-base/textbooks/{textbook_id}/publish",
+            headers=headers,
+        )
+        assert published.status_code == 200
+    if case == "unpublished":
+        unpublished = client.post(
+            f"/api/admin/knowledge-base/textbooks/{textbook_id}/unpublish",
+            headers=headers,
+        )
+        assert unpublished.status_code == 200
+    if case == "archived":
+        with Session(get_engine()) as session:
+            row = session.get(Textbook, textbook_id)
+            assert row is not None
+            row.student_availability_status = "archived"
+            row.archived_at = datetime.now(timezone.utc)
+            session.add(row)
+            session.commit()
+
+    def unexpected_parse(*args, **kwargs):
+        raise AssertionError(
+            "should not parse a protected textbook before rejecting confirmation"
+        )
+
+    monkeypatch.setattr(
+        "app.services.knowledge_base_service.parse_textbook_source_to_sections",
+        unexpected_parse,
+    )
+
+    with Session(get_engine()) as session:
+        before = session.get(Textbook, textbook_id)
+        assert before is not None
+        before_snapshot = (
+            before.student_availability_status,
+            before.outline_review_status,
+            before.ingestion_status,
+            before.published_at,
+            before.content_revision,
+        )
+
+    response = client.post(
+        "/api/admin/knowledge-base/source-results/confirm",
+        headers=headers,
+        json={
+            "source_id": source_id,
+            "source_result": {
+                "source_result_id": f"source-result-{case}",
+                "title": "Protected Textbook",
+                "source_url": source_url,
+                "source_type": "pdf",
+                "parseability_score": 95,
+            },
+        },
+    )
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
+
+    with Session(get_engine()) as session:
+        jobs = session.exec(
+            select(KnowledgeBaseIngestionJob).where(
+                KnowledgeBaseIngestionJob.textbook_id == textbook_id
+            )
+        ).all()
+        after = session.get(Textbook, textbook_id)
+        assert after is not None
+        after_snapshot = (
+            after.student_availability_status,
+            after.outline_review_status,
+            after.ingestion_status,
+            after.published_at,
+            after.content_revision,
+        )
+
+    assert jobs == []
+    assert after_snapshot == before_snapshot
+
+    if case == "published":
+        republish = client.post(
+            f"/api/admin/knowledge-base/textbooks/{textbook_id}/publish",
+            headers=headers,
+        )
+        assert republish.status_code == 200
+
+
+def test_confirm_source_result_rejects_textbook_protected_during_parse(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    headers = admin_headers(client)
+    source_id = "source-open-textbook"
+    source_url = "https://opendatastructures.org/race-protected.pdf"
+    textbook_id = "textbook-race-protected"
+    client.post(
+        "/api/admin/knowledge-base/sources",
+        headers=headers,
+        json=admitted_source_payload(source_id=source_id),
+    )
+    payload = structured_textbook_payload(
+        textbook_id=textbook_id,
+        source_id=source_id,
+        outline_review_status="unreviewed",
+    )
+    payload["textbook"]["download_url"] = source_url  # type: ignore[index]
+    payload["textbook"]["file_asset_url"] = source_url  # type: ignore[index]
+    payload["textbook"]["ingestion_status"] = "not_started"  # type: ignore[index]
+    created = client.post(
+        "/api/admin/knowledge-base/textbooks",
+        headers=headers,
+        json=payload,
+    )
+    assert created.status_code == 201
+
+    def protect_during_parse(url: str, language: str, **kwargs):
+        with Session(get_engine()) as other_session:
+            row = other_session.get(Textbook, textbook_id)
+            assert row is not None
+            row.outline_review_status = "approved"
+            row.ingestion_status = "completed"
+            row.student_availability_status = "published"
+            row.published_at = datetime.now(timezone.utc)
+            other_session.add(row)
+            other_session.commit()
+        return (
+            {
+                "chapters": [
+                    {
+                        "chapter_number": 1,
+                        "title": "Chapter 1",
+                        "sections": [{"section_id": "1.1", "title": "Intro"}],
+                    }
+                ]
+            },
+            {"1.1": "Intro content."},
+        )
+
+    monkeypatch.setattr(
+        "app.services.knowledge_base_service.parse_textbook_source_to_sections",
+        protect_during_parse,
+    )
+
+    response = client.post(
+        "/api/admin/knowledge-base/source-results/confirm",
+        headers=headers,
+        json={
+            "source_id": source_id,
+            "source_result": {
+                "source_result_id": "source-result-race-protected",
+                "title": "Race Protected",
+                "source_url": source_url,
+                "source_type": "pdf",
+                "parseability_score": 95,
+            },
+        },
+    )
+
+    assert response.status_code == 400
+    assert "已发布" in response.json()["detail"]
+
+    with Session(get_engine()) as session:
+        jobs = session.exec(
+            select(KnowledgeBaseIngestionJob).where(
+                KnowledgeBaseIngestionJob.textbook_id == textbook_id
+            )
+        ).all()
+        row = session.get(Textbook, textbook_id)
+
+    assert jobs == []
+    assert row is not None
+    assert row.student_availability_status == "published"
+
+
+def test_confirm_source_result_queues_job_for_unreviewed_draft_without_prior_job(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = make_client(tmp_path, monkeypatch)
+    headers = admin_headers(client)
+    source_id = "source-open-textbook"
+    source_url = "https://opendatastructures.org/unreviewed-draft.pdf"
+    textbook_id = "textbook-unreviewed-draft"
+    client.post(
+        "/api/admin/knowledge-base/sources",
+        headers=headers,
+        json=admitted_source_payload(source_id=source_id),
+    )
+    payload = structured_textbook_payload(
+        textbook_id=textbook_id,
+        source_id=source_id,
+        outline_review_status="unreviewed",
+    )
+    payload["textbook"]["download_url"] = source_url  # type: ignore[index]
+    payload["textbook"]["file_asset_url"] = source_url  # type: ignore[index]
+    payload["textbook"]["ingestion_status"] = "not_started"  # type: ignore[index]
+    created = client.post(
+        "/api/admin/knowledge-base/textbooks",
+        headers=headers,
+        json=payload,
+    )
+    assert created.status_code == 201
+
+    monkeypatch.setattr(
+        "app.services.knowledge_base_service.parse_textbook_source_to_sections",
+        lambda url, language, **kwargs: (
+            {
+                "chapters": [
+                    {
+                        "chapter_number": 1,
+                        "title": "Chapter 1",
+                        "sections": [{"section_id": "1.1", "title": "Intro"}],
+                    }
+                ]
+            },
+            {"1.1": "Intro content."},
+        ),
+    )
+
+    response = client.post(
+        "/api/admin/knowledge-base/source-results/confirm",
+        headers=headers,
+        json={
+            "source_id": source_id,
+            "source_result": {
+                "source_result_id": "source-result-unreviewed-draft",
+                "title": "Unreviewed Draft",
+                "source_url": source_url,
+                "source_type": "pdf",
+                "parseability_score": 95,
+            },
+        },
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["textbook"]["textbook_id"] == textbook_id
+    assert body["job"]["job_type"] == "agent_organize"
+    assert body["job"]["status"] == "queued"
+
+    with Session(get_engine()) as session:
+        jobs = session.exec(
+            select(KnowledgeBaseIngestionJob).where(
+                KnowledgeBaseIngestionJob.textbook_id == textbook_id
+            )
+        ).all()
+
+    assert [job.job_id for job in jobs] == [body["job"]["job_id"]]
