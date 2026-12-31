@@ -119,7 +119,9 @@ START -> entry -> supervisor ─┬─> profile_agent ────────�
 
 - **测验出题与批改**（[ai/quiz.ts](../../ai-gateway/src/ai/quiz.ts)）：Python 的 `forest.py` 通过 `/internal/ai/quiz/generate|grade` 调用。出题用 `submit_quiz` 工具并允许一次自纠，失败返回明确错误（**没有兜底假题**）；只有讲解或练习里确有程序代码块的小节可以出代码题：后端在材料的 `code_evidence` 里列出这些小节，网关据此退回不合规的代码题并要求改为文字作答，后端保存前再核对一次。单选题按规则判分，代码题、简答题及无图图片题用 `course_resources` 场景，附带真实图片的图片题用 `quiz_vision` 视觉场景；总分 > 70 视为通过。通过线只在后端 `app/core/quiz_policy.py`（`PASSING_SCORE`、`is_passing_score`）定义，章节通过、解锁下一章、最后一章通过后推进下一门课都用它；判分请求带 `passing_score` 给网关，网关只拿它写评语，`passed` 以后端重算为准。支持断流恢复与幂等提交快照。同一提交同时到达时，后端只调用一次模型，后到的请求等同一个结果；客户端断开后批改继续并保存（仅限单个后端进程内，见 `forest.py`）。
 - **Forest AI 答疑**（`POST /api/forest/ai/stream`，[ai/forestAi.ts](../../ai-gateway/src/ai/forestAi.ts)）：提交前走苏格拉底式引导，提交后给完整解析；是否已提交由服务端判断，不信任前端；通过 `read_chapter_learning_material` 读取本章材料。
-  - 上下文来源：网关先读 `GET /internal/forest/chapters/{course}/{chapter}/material?quiz_id=...`。已有提交时，后端返回该测验题目（含正确选项）和最新一次 `attempt`（总分、是否通过、学生答案、`grading_result`）；`buildForestBrief` 据此逐题写出题干、选项与正确选项、学生答案、得分与判题评语、总评，并标出学生当前正在看的题。未提交时只写前端传来的当前题目与草稿答案，不带答案键。
+  - 网关先读 `GET /internal/forest/chapters/{course}/{chapter}/material?quiz_id=...`。指定 `attempt_id` 时只读取这次作答，未指定时读取最近一次。只有作答与当前试题版本匹配，后端才返回试题、正确选项、学生答案和判题结果。有 `quiz_id` 但无有效作答时，导师只能看到当前题目和草稿，不能读取答案键或客户端提供的判题结果。
+  - `buildForestBrief` 将测验材料限制在 24,000 个 UTF-16 代码单元内。当前题排在首位，题号保持不变。网关先保留逐题得分、附图编号和两道非单选题各最多 8,000 个单元的原始作答，再分配题干、选项、起始代码和评语的空间，最后补充总评。代码作答保留缩进和换行。
+  - 只有出现节选时，导师才能调用只读工具 `read_quiz_detail`。工具按 `detail_id` 返回当前请求中该字段省略的后文，每页最多 8,000 个 UTF-16 代码单元，可按返回的 `offset` 续读。每次答疑最多追加读取 24,000 个单元，未读到的部分不能作为判断漏答的依据。
   - 图片：图片题作答（服务端记录或草稿）和学生提问附带的图片都以图片内容随用户消息发送，提示词里用「附图 N」对应编号，base64 不进提示词文本。有图片时用 `quiz_vision` 场景取模型，无图片时用 `course_resources` 场景；若该模型不支持图片，提示词会说明没看到图片，以判题评语里的描述为准。
   - 旧实现把整个前端上下文 `JSON.stringify` 后截到 6000 字：图片题答案的 base64 会把后面的 `grading_result` 截掉，模型因此说看不到判题结果、也读不了图片。
 - **成森累计成长报告**（`POST /api/branch/canopy/report/stream`，[ai/growthReport.ts](../../ai-gateway/src/ai/growthReport.ts)）：证据工具 `read_quiz`、`read_chapter`、`read_textbook`（每次报告最多 6 次读取），提交工具 `submit_growth_report` 由 Python `report-validate` 做数字/引用溯源校验，最多自纠 2 次，保证不出现无法溯源的结论。

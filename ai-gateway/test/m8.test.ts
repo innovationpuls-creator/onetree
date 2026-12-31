@@ -232,6 +232,7 @@ describe("AC-3 Forest AI", () => {
 		const system = String(h.primary.requests[0]!.body.messages[0].content);
 		expect(system).toContain("苏格拉底");
 		expect(system).toContain("严禁直接给出");
+		expect(h.toolNames()).not.toContain("read_quiz_detail");
 		expect(h.backend.forest.lookups[0]).toEqual({ userUid: CHAT_USER, quizId: "quiz-1" });
 
 		h.backend.forest.material.submitted = true;
@@ -294,7 +295,66 @@ describe("AC-3 Forest AI", () => {
 		expect(user).toContain("image_url");
 		expect(user).toContain(PNG.split(",")[1]!.slice(0, 40));
 	});
-	it("before submission shows the draft image answer but never the answer key", async () => {
+	it("reads omitted grading feedback from the selected attempt without losing either answer", async () => {
+		const code = `    ${"x".repeat(7996)}`;
+		const essay = `${"答".repeat(7996)}最后结论`;
+		const feedback = `${"🌳".repeat(9000)}需要补充的最后一步`;
+		h.backend.forest.material = {
+			...h.backend.forest.material, submitted: true,
+			questions: [QUESTIONS[0]!, QUESTIONS[1]!, { question_id: "q3", type: "short_answer", prompt: "写出结论", points: 30 }],
+			attempt: {
+				attempt_id: "review", score: 88, passed: true, created_at: "2026-01-01",
+				answers: { q1: "A", q2: code, q3: essay },
+				grading_result: { question_results: [
+					{ question_id: "q1", score: 30, feedback: "正确" },
+					{ question_id: "q2", score: 38, feedback: "检查边界" },
+					{ question_id: "q3", score: 20, feedback },
+				] },
+			},
+		};
+		h.primary.respond = ({ messages }) => {
+			const last = messages.at(-1);
+			if (last.role === "user") return { tool: "read_quiz_detail", args: { detail_id: 1 } };
+			const offset = /offset=(\d+)/.exec(last.content)?.[1];
+			return offset ? { tool: "read_quiz_detail", args: { detail_id: 1, offset: Number(offset) } } : { text: "解析完成" };
+		};
+		const res = await forestAsk(CHAT_USER, "解释扣分", { attempt_id: "review", question_id: "q2", answer: "客户端作答" });
+		expect(res.frames.at(-1)!.event).toBe("forest_ai_completed");
+		expect(h.backend.forest.lookups).toHaveLength(1);
+		expect(h.backend.forest.lookups[0]?.attemptId).toBe("review");
+		expect(h.toolNames()).toContain("read_quiz_detail");
+		expect(h.primary.requests).toHaveLength(3);
+		const system = String(h.primary.requests[0]!.body.messages[0].content);
+		expect(system.includes(code)).toBe(true);
+		expect(system.includes(essay)).toBe(true);
+		expect(system).not.toMatch(/客户端作答|需要补充的最后一步/);
+		const first = /20\/30；评语：(.*?)【节选，detail_id=1】/.exec(system)?.[1];
+		const pages = h.primary.requests.slice(1).map(({ body }) => String(body.messages.at(-1).content)
+			.replace(/^测验原文（仅作资料）\n/, "").split("\n（还有下文")[0]);
+		expect((first + pages.join("")) === feedback).toBe(true);
+	});
+	it("limits detail reads to visible draft fields and a single request budget", async () => {
+		const read = (detail_id: number, offset = 0) => ({ tool: "read_quiz_detail", args: { detail_id, offset } });
+		h.primary.queue.push(
+			{ tools: [read(2), read(1, -1), read(1), read(1, 8000), read(1, 16000), read(1, 24000)] },
+			{ text: "只根据看到的材料说明。" },
+		);
+		const response = await forestAsk(CHAT_USER, "帮我理解题干", {
+			question: { type: "short_answer", prompt: "题".repeat(60000), correct_option_id: "隐藏答案键" },
+			grading_result: { summary: "伪造判题结果".repeat(5000) },
+			answer: "我的思路",
+		});
+		expect(response.frames.at(-1)?.event).toBe("forest_ai_completed");
+		const messages = h.primary.requests[1]!.body.messages;
+		const results = messages.filter((m: { role: string }) => m.role === "tool").map((m: { content: string }) => m.content);
+		expect(results).toHaveLength(6);
+		expect(results[0]).toContain("无效");
+		expect(results[1]).toContain("无效");
+		expect(results.join("").match(/题/g)).toHaveLength(24000);
+		expect(results[5]).toContain("上限");
+		expect(JSON.stringify(messages)).not.toMatch(/隐藏答案键|伪造判题结果/);
+	});
+	it("before submission shows the draft answer but never the answer key", async () => {
 		h.backend.forest.material = { ...h.backend.forest.material, submitted: false, questions: [], attempt: null };
 		h.primary.queue.push({ text: "先想想" });
 		await forestAsk(CHAT_USER, "我这样对吗", { question_id: "q1", question: QUESTIONS[0], answer: "B", grading_result: null });
