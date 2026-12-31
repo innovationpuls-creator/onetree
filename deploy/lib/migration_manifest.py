@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qsl, quote, unquote, urlsplit, urlunsplit
@@ -32,7 +32,7 @@ SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 SERVICE_KEY_PATTERN = re.compile(r"[a-z_]+")
 FORBIDDEN_SECRET_NAMES = ("DATABASE_URL", "JWT_SECRET", "LLM_API_KEY")
 SUPPORTED_SCHEMA_STATES = frozenset(
-    {"versioned", "baseline_unversioned", "current_unversioned"}
+    {"versioned", "baseline_unversioned", "previous_unversioned", "current_unversioned"}
 )
 SCHEMA_INSPECTION_CODE = """
 import json
@@ -290,7 +290,7 @@ def create_manifest(
 ) -> dict[str, Any]:
     _validate_schema_identity(schema_state, alembic_revision)
     return {
-        "timestamp_utc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "schema_state": schema_state,
         "alembic_revision": alembic_revision,
         "files": {
@@ -492,6 +492,23 @@ def _validate_schema_identity(schema_state: object, revision: object) -> None:
         return
     if revision is not None:
         raise BundleValidationError("未版本化 manifest 的 Alembic revision 必须为 null")
+
+
+def assert_restored_database_identity(
+    manifest: Mapping[str, object], restored: Mapping[str, object]
+) -> None:
+    expected = (manifest["schema_state"], manifest["alembic_revision"])
+    actual = (restored["schema_state"], restored["alembic_revision"])
+    if actual == expected:
+        return
+    # Before 0017, the exporter called the 0016 schema current. The backend
+    # independently recognizes that exact layout and upgrades it from 0016.
+    if expected == ("current_unversioned", None) and actual == (
+        "previous_unversioned",
+        None,
+    ):
+        return
+    raise BundleValidationError("验证数据库 schema state 与 manifest 不一致")
 
 
 def _validate_tar_member(member: tarfile.TarInfo) -> None:

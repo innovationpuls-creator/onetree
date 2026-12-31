@@ -16,6 +16,7 @@ sys.path.insert(0, str(DEPLOY_DIR / "lib"))
 
 from migration_manifest import (  # noqa: E402
     assert_manifest_repository_revision,
+    assert_restored_database_identity,
     begin_directory_replacement,
     blocked_termination_signals,
     extract_upload_archive,
@@ -194,12 +195,7 @@ def _validate_dump_in_temporary_database(
         restored_identity = inspect_database_identity(
             DEPLOY_DIR.parent / "backend", validation_url
         )
-        manifest_identity = {
-            "schema_state": manifest["schema_state"],
-            "alembic_revision": manifest["alembic_revision"],
-        }
-        if restored_identity != manifest_identity:
-            raise RuntimeError("验证数据库 schema state 与 manifest 不一致")
+        assert_restored_database_identity(manifest, restored_identity)
         migrated_identity = migrate_database_to_head(
             DEPLOY_DIR.parent / "backend", validation_url
         )

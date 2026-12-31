@@ -23,6 +23,7 @@ from migration_manifest import (  # noqa: E402
     BundleValidationError,
     TerminationRequested,
     assert_manifest_repository_revision,
+    assert_restored_database_identity,
     begin_directory_replacement,
     blocked_termination_signals,
     create_bundle_archive,
@@ -138,20 +139,26 @@ def test_set_directory_ownership_updates_root_directories_and_files(
     }
 
 
-def test_current_unversioned_bundle_records_null_revision(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "schema_state",
+    ["baseline_unversioned", "previous_unversioned", "current_unversioned"],
+)
+def test_unversioned_bundle_records_null_revision(
+    tmp_path: Path, schema_state: str
+) -> None:
     bundle = tmp_path / "migration.tar"
     target = tmp_path / "verified"
     _bundle(
         bundle,
         manifest_updates={
-            "schema_state": "current_unversioned",
+            "schema_state": schema_state,
             "alembic_revision": None,
         },
     )
 
     manifest = extract_verified_bundle(bundle, target)
 
-    assert manifest["schema_state"] == "current_unversioned"
+    assert manifest["schema_state"] == schema_state
     assert manifest["alembic_revision"] is None
 
 
@@ -159,6 +166,10 @@ def test_current_unversioned_bundle_records_null_revision(tmp_path: Path) -> Non
     "manifest_updates",
     [
         {"schema_state": "versioned", "alembic_revision": None},
+        {
+            "schema_state": "previous_unversioned",
+            "alembic_revision": "0016_weakness_section_source",
+        },
         {
             "schema_state": "current_unversioned",
             "alembic_revision": "0002_ingestion_job_leases",
@@ -178,6 +189,34 @@ def test_schema_state_and_revision_must_be_consistent(
         extract_verified_bundle(bundle, target)
 
     assert not target.exists()
+
+
+def test_pre_0017_export_can_describe_previous_schema_as_current() -> None:
+    manifest = {"schema_state": "current_unversioned", "alembic_revision": None}
+    restored = {"schema_state": "previous_unversioned", "alembic_revision": None}
+
+    assert_restored_database_identity(manifest, restored)
+    assert_restored_database_identity(restored, restored)
+
+
+@pytest.mark.parametrize(
+    ("declared", "actual"),
+    [
+        (("previous_unversioned", None), ("current_unversioned", None)),
+        (("current_unversioned", None), ("baseline_unversioned", None)),
+        (("current_unversioned", None), ("versioned", "0016_weakness_section_source")),
+        (("versioned", "0016_weakness_section_source"), ("previous_unversioned", None)),
+        (("versioned", "0017_user_auth_version"), ("versioned", "0018_program_draft")),
+    ],
+)
+def test_restored_database_rejects_unrelated_schema_or_revision(
+    declared: tuple[str, str | None], actual: tuple[str, str | None]
+) -> None:
+    with pytest.raises(BundleValidationError, match="与 manifest 不一致"):
+        assert_restored_database_identity(
+            {"schema_state": declared[0], "alembic_revision": declared[1]},
+            {"schema_state": actual[0], "alembic_revision": actual[1]},
+        )
 
 
 @pytest.mark.parametrize(

@@ -238,6 +238,35 @@ fi
 test -L "$SYMLINK_UPLOAD_TARGET"
 test "$(<"$SYMLINK_REAL_TARGET/old.txt")" = "symlink-old"
 
+# Recreate the last unversioned layout before 0017. Test both today's export
+# and a bundle produced when that same layout was called current_unversioned.
+psql --no-psqlrc --set ON_ERROR_STOP=1 "$SOURCE_URL" <<'SQL'
+ALTER TABLE "user" DROP COLUMN auth_version;
+ALTER TABLE cultivationprogram DROP COLUMN draft_courses;
+ALTER TABLE user_custom_model DROP CONSTRAINT fk_custom_model_provider;
+SQL
+PREVIOUS_BUNDLE="$TMP_DIR/previous.tar"
+OLD_EXPORT="$TMP_DIR/old-export.tar"
+"$REPO_ROOT/deploy/bin/export-local-data" --repo-root "$FAKE_REPO" "$PREVIOUS_BUNDLE"
+PYTHONPATH="$REPO_ROOT/deploy/lib" python3 - "$PREVIOUS_BUNDLE" "$OLD_EXPORT" <<'PY'
+import sys
+from pathlib import Path
+
+from migration_manifest import create_bundle_archive, extract_verified_bundle, write_manifest
+
+previous, old_export = map(Path, sys.argv[1:])
+directory = previous.parent / "previous-export"
+manifest = extract_verified_bundle(previous, directory)
+assert manifest["schema_state"] == "previous_unversioned"
+assert manifest["alembic_revision"] is None
+write_manifest(directory, "current_unversioned", None)
+create_bundle_archive(directory, old_export)
+PY
+for previous_bundle in "$PREVIOUS_BUNDLE" "$OLD_EXPORT"; do
+  TARGET_DATABASE_URL="$TARGET_URL" ONETREE_MAINTENANCE_MODE=1 \
+    "$REPO_ROOT/deploy/bin/import-bundle" --validate-only "$previous_bundle"
+done
+
 BAD_SCHEMA_DIRECTORY="$TMP_DIR/bad-schema-directory"
 BAD_SCHEMA_BUNDLE="$TMP_DIR/bad-schema.tar"
 DATABASE_URL="$SOURCE_URL" uv run --no-env-file python - <<'PY'

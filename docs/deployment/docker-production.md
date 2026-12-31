@@ -27,6 +27,8 @@ cd /Users/torch/torch/opt/mutiagent
 
 导出包包含当前数据库、`backend/.codex-artifacts/knowledge-base-uploads` 下的全部教材文件和 SHA-256 清单，不包含 JWT 密钥或服务器数据库密码。
 
+如果本地库的结构对应 Alembic `0016`，但没有版本表，新导出的包会显示 `previous_unversioned`，版本号为 `null`。旧版工具把同一结构标为 `current_unversioned`，这类包仍可直接导入，无需修改清单或提前升级源库。导入时，脚本先在临时库核对实际表结构、试跑迁移并检查账号，全部通过后才会写入目标库和教材目录。
+
 ## 3. 上传迁移包
 
 目标路径固定使用：
