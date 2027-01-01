@@ -32,18 +32,14 @@ services:
     logging: *ci-logging
 
   worker:
-    environment: *ci-app-environment
+    environment:
+      <<: *ci-app-environment
+      ONETREE_WORKER_ID_FILE: /tmp/onetree-worker.id
     depends_on:
       postgres:
         condition: service_healthy
       backend:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 20s
     logging: *ci-logging
 
   ai-gateway:

@@ -89,6 +89,11 @@ class EmbeddingClient:
             response = self._http.post("/v1/embeddings", json=body, timeout=timeout)
             response.raise_for_status()
             rows = sorted(response.json()["data"], key=lambda row: row["index"])
+            if any(
+                type(row["index"]) is not int or row["index"] != i
+                for i, row in enumerate(rows)
+            ):
+                raise EmbeddingUnavailable("向量序号不完整或重复")
             vectors = [row["embedding"] for row in rows]
             usable = all(_is_usable(v, self.settings.dimensions) for v in vectors)
         except (

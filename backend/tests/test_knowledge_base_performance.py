@@ -140,7 +140,8 @@ def test_upload_write_does_not_block_loop_and_owns_session(
         job = session.exec(select(KnowledgeBaseIngestionJob)).one()
         book = session.get(Textbook, job.textbook_id)
         assert job.request_id == "kb-performance-upload"
-        assert book.download_url.startswith(str(tmp_path))
+        assert book.download_url == f"{book.textbook_id}-upload.pdf"
+        assert (tmp_path / book.download_url).read_bytes() == b"pdf"
 
 
 @pytest.mark.parametrize(

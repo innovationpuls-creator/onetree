@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "../../api/http";
 import type {
 	AdminKnowledgeBaseApi,
 	KnowledgeBaseAgentResponse,
@@ -382,7 +383,11 @@ describe("AdminKnowledgeBasePage", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "发布当前教材" }));
 		await waitFor(() => {
-			expect(api.publishTextbook).toHaveBeenCalledWith("token-1", "textbook-1");
+			expect(api.publishTextbook).toHaveBeenCalledWith(
+				"token-1",
+				"textbook-1",
+				expect.any(Number),
+			);
 		});
 		expect(dialog).toBeTruthy();
 	});
@@ -426,6 +431,65 @@ describe("AdminKnowledgeBasePage", () => {
 		expect(screen.getByText("Agent 开发入门")).toBeTruthy();
 		expect(screen.getByText("来源状态")).toBeTruthy();
 		expect(screen.getByText("未覆盖待办")).toBeTruthy();
+	});
+
+	it.each([
+		["发布当前教材", "publishTextbook"],
+		["下架", "unpublishTextbook"],
+		["删除", "deleteTextbook"],
+	] as const)("requires a refresh after a stale revision when using %s", async (label, method) => {
+		stubAuth();
+		const changed = { ...textbook, content_revision: 8, title: "更新后的教材" };
+		const conflict = new ApiRequestError("版本冲突", 409);
+		const api: AdminKnowledgeBaseApi = {
+			listSources: vi.fn().mockResolvedValue([source]),
+			listTextbooks: vi
+				.fn()
+				.mockResolvedValueOnce([textbook])
+				.mockResolvedValue([changed]),
+			listGaps: vi.fn().mockResolvedValue([]),
+			listExtensionResources: vi.fn().mockResolvedValue([]),
+			listTextbookSections: vi.fn().mockResolvedValue([]),
+			runAgent: vi.fn(),
+			confirmSourceResult: vi.fn(),
+			runIngestionJob: vi.fn(),
+			getIngestionJob: vi.fn(),
+			organizeTextbook: vi.fn(),
+			updateOutline: vi.fn(),
+			publishTextbook: vi.fn().mockResolvedValue(changed),
+			unpublishTextbook: vi.fn().mockResolvedValue(changed),
+			deleteTextbook: vi.fn().mockResolvedValue(undefined),
+		};
+		vi.mocked(api[method]).mockRejectedValueOnce(conflict);
+		renderPage(api);
+		await screen.findByText("Agent 开发入门");
+		fireEvent.click(screen.getByRole("button", { name: label }));
+		await screen.findByText(
+			"教材内容已变化，请刷新知识库并重新查看教材后再操作。",
+		);
+		expect(api[method]).toHaveBeenCalledWith("token-1", "textbook-1", 0);
+		expect(
+			(screen.getByRole("button", { name: label }) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+		expect(screen.getByText("Agent 开发入门")).toBeTruthy();
+		vi.mocked(api.listSources).mockRejectedValueOnce(new Error("刷新失败"));
+		fireEvent.click(screen.getByRole("button", { name: "刷新知识库" }));
+		await screen.findByText("刷新失败");
+		expect(
+			(screen.getByRole("button", { name: label }) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: "刷新知识库" }));
+		await screen.findByText("更新后的教材");
+		expect(
+			(screen.getByRole("button", { name: label }) as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: label }));
+		await waitFor(() =>
+			expect(api[method]).toHaveBeenLastCalledWith("token-1", "textbook-1", 8),
+		);
 	});
 
 	it("renders live stream feedback while the backend agent works", async () => {

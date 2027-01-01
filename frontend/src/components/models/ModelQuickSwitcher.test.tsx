@@ -18,6 +18,12 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+function requireProvider(config: ReturnType<typeof makeConfig>) {
+	const provider = config.providers[0];
+	if (!provider) throw new Error("测试配置缺少服务商");
+	return provider;
+}
+
 describe("ModelQuickSwitcher (AC-4)", () => {
 	it("shows the current model + thinking level and persists a model switch via quick-switch", async () => {
 		const config = makeConfig();
@@ -93,7 +99,7 @@ describe("ModelGuidanceCard (AC-5)", () => {
 	it("MODEL_OAUTH_EXPIRED names the provider and deep-links to re-login", async () => {
 		const config = makeConfig();
 		config.providers[0] = {
-			...config.providers[0]!,
+			...requireProvider(config),
 			provider_id: "anthropic",
 			display_name: "Claude 订阅",
 		};

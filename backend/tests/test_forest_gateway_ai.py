@@ -90,7 +90,12 @@ def test_generation_sends_chapter_material_and_stores_the_gateway_questions(
 
     async def fake_gateway(path, body, timeout=240):
         sent.append((path, body))
-        return {"questions": MIXED}
+        return {
+            "questions": [
+                {**q, "source_section_id": body["sections"][0]["section_id"]}
+                for q in MIXED
+            ]
+        }
 
     with patch("app.api.forest.acall_gateway_ai", fake_gateway):
         response = client.post(

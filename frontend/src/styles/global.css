@@ -68,18 +68,23 @@ h6 {
 	*,
 	*::before,
 	*::after {
+		/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 		animation: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 		transition: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 		scroll-behavior: auto !important;
 	}
 }
 
 /* 当有二级弹窗打开时，暂时降低 Navbar 的 z-index，并提升 main 的 z-index，防止遮挡，同时保持 Framer Motion layoutId 动画正常 */
 html[data-overlay-open="true"] [class*="navbarWrapper"] {
+	/* biome-ignore lint/complexity/noImportantStyles: 弹窗打开时须覆盖导航和内容的层叠顺序 */
 	z-index: 5 !important;
 }
 
 html[data-overlay-open="true"] main {
+	/* biome-ignore lint/complexity/noImportantStyles: 弹窗打开时须覆盖导航和内容的层叠顺序 */
 	z-index: 10 !important;
 }
 
@@ -976,12 +981,16 @@ fieldset.ui-tabs {
  */
 [data-morph-ghost],
 [data-morph-ghost] * {
+	/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 	animation: none !important;
+	/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 	transition: none !important;
+	/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 	will-change: auto !important;
 }
 
 /* 照片里的倾斜（3D 变换）也去掉：否则每个子元素各升一个合成层。 */
 [data-morph-ghost] * {
+	/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 	transform: none !important;
 }

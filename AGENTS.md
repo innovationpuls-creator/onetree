@@ -4,7 +4,7 @@ OneTree 是全栈单体仓库。`frontend/`、`ai-gateway/`、`backend/` 各有�
 
 ## 三个服务怎么分工
 
-- **模型调用、提示词和 Agent 编排只在 `ai-gateway/`**（TypeScript）。`backend/app/orchestration/` 只剩契约和校验工具，不调用模型。
+- 模型调用和 Agent 编排只在 `ai-gateway/`。通常由网关维护提示词。课程资源是现有例外，后端 `resource_service.py` 使用 `app/orchestration/agents/` 模板拼装教材证据、教学规则和动画要求，通过内部接口交给网关调用。不要在两端复制模板。
 - **数据库只由 `backend/` 读写**（Python），认证、权限和模型输出的最终校验也在这里。网关通过 `/internal/*` 读写数据。
 - 浏览器的一部分 `/api/*` 请求直接到网关，其余到后端。新增或改动网关的公开路由时，要同时改 `frontend/vite.config.ts` 的代理和 `deploy/nginx/conf.d/` 里的两份模板，否则开发或生产环境会有一边 404。
 - 跨服务的字段和 SSE 帧以 `contracts/` 为准，三个服务的测试共用这些文件。改动时先读 [`contracts/internal/README.md`](contracts/internal/README.md) 和 [`contracts/sse/README.md`](contracts/sse/README.md)；标为真实输出的帧用里面的命令重新生成，不手改。
@@ -19,11 +19,14 @@ OneTree 是全栈单体仓库。`frontend/`、`ai-gateway/`、`backend/` 各有�
 
 ## 检查命令
 
+后端测试须设置指向专用库的 `TEST_DATABASE_URL`，或让 `DATABASE_URL` 的库名以 `_test` 结尾。学生浏览器联调指定 `ONETREE_STUDENT_E2E_DATABASE_URL`，库名也须以 `_test` 结尾。不要在同一库并发启动两轮 pytest。
+
 只跑改动涉及的服务；改了契约或接口，相关服务都要跑。这些命令与 CI（`.github/workflows/production.yml`）一致。
 
 ```bash
 # 后端（需要 PostgreSQL 18 和 pgvector；第一次先运行 uv sync --extra test）
-cd backend && uv run ruff check app tests && uv run ruff format --check app tests && uv run pytest -q
+cd backend && uv run ruff check app tests && uv run ruff format --check app tests && uv run pytest -q -n auto --ignore=tests/deployment/test_migration_manifest.py
+uv run pytest -q tests/deployment/test_migration_manifest.py
 
 # 网关
 cd ai-gateway && npm run typecheck && npm run lint && npm test
@@ -33,7 +36,7 @@ cd frontend && npx biome check . && npm test && npm run build
 ```
 
 - 改了后端的请求或响应模型：在 `frontend/` 运行 `npm run gen:api`，并提交生成的 `openapi.json` 和 `src/types/api.ts`。CI 会检查两者是否最新。
-- 改了学生或管理端的操作流程：再跑 `cd frontend && npm run e2e`。CI 不跑这一项。
+- 改了学生或管理端的操作流程：再跑 `cd frontend && npm run e2e`。CI 用两个浏览器进程运行，另跑学生提交恢复和三服务联调。
 
 ## 本地运行
 

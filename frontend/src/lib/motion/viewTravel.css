@@ -125,6 +125,7 @@ html[data-travel="shrink"]::view-transition-old(travel-page) {
 	::view-transition-group(*),
 	::view-transition-old(*),
 	::view-transition-new(*) {
+		/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 		animation: none !important;
 	}
 }

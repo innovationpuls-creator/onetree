@@ -33,11 +33,12 @@ export function resolveScene(config: RuntimeConfig, scene: Scene): ResolvedScene
 	const primary =
 		binding?.model_ref ??
 		(VISION_SCENES.has(scene) ? (prefs.default_vision_model_ref ?? prefs.default_model_ref) : prefs.default_model_ref);
-	if (!primary || !providerUsable(config, primary)) throw modelNotConfigured();
 	const fallbacks = (binding?.fallback_chain ?? []).filter((ref) => providerUsable(config, ref));
+	const targets = [...(primary && providerUsable(config, primary) ? [primary] : []), ...fallbacks];
+	if (targets.length === 0) throw modelNotConfigured();
 	return {
 		scene,
-		targets: [primary, ...fallbacks],
+		targets,
 		thinkingLevel: binding?.thinking_level ?? prefs.default_thinking_level ?? "medium",
 		options: prefs.runtime_options ?? {},
 	};

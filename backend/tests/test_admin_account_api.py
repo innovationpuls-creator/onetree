@@ -2001,3 +2001,42 @@ def test_reset_account_password_refreshes_stale_target_row(
         },
     )
     assert failed.status_code == 401
+
+
+def test_admin_csv_and_account_edits_preserve_display_spelling(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch)
+    headers = {
+        "Authorization": f"Bearer {login_token(client, '13297540721', '123456')}"
+    }
+    prefix = "/api/admin/accounts"
+    csv_text = (
+        "username,identifier,password,role,is_active,school,major,class_name\n"
+        "A,A@Example.COM,password-123,student,true,S,M,C\n"
+        "B,A@example.com,password-234,admin,true,S,M,C\n"
+        "C,138 1234 5678,password-345,student,true,S,M,C\n"
+    )
+    result = client.post(
+        f"{prefix}/import", headers=headers, json={"csv_text": csv_text}
+    ).json()
+    assert (result["created"], result["failed"]) == (2, 1)
+    exported = client.get(f"{prefix}/export", headers=headers).text
+    assert "A@Example.COM" in exported and "138 1234 5678" in exported
+    assert login_token(client, "A@example.com", "password-123")
+    assert login_token(client, "13812345678", "password-345")
+    data = dict(
+        username="D",
+        identifier="D@Example.COM",
+        password="abc123",
+        role="student",
+        school="S",
+        major="M",
+        class_name="C",
+        is_active=True,
+    )
+    account = client.post(prefix, headers=headers, json=data).json()
+    assert account["identifier"] == data["identifier"]
+    data["identifier"] = "D@EXAMPLE.com"
+    result = client.put(f"{prefix}/{account['uid']}", headers=headers, json=data)
+    assert result.status_code == 200, result.text
+    assert result.json()["identifier"] == data["identifier"]
+    assert login_token(client, "D@example.com", "abc123")

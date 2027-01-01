@@ -16,10 +16,10 @@ const REPORT_SYSTEM = `你是 OneTree 的学习成长报告作者，用温暖、
 画像偏好是用户自述，不写“天然偏好”；通关只是完成记录，不写“基础准入资格”。
 题目版本与统计局限由界面数据依据说明，正文不要堆叠免责声明。
 避免空泛词语如“全面飞跃”“知识内化”“扎实迈进”；写清实际做过什么和具体要练什么。
-优势必须引用 quiz 证据；没有测验时 strengths 必须为空，概述明确学习表现待验证。
+优势必须先读取并引用对应测验，当前题目须有实际作答、正分和对应的逐题判题反馈。缺少这些依据时 strengths 为空。没有测验时概述明确学习表现待验证。
 每条优势、巩固项、建议都引用目录里真实 evidence_ids；教材只能引用已读取到的正文。
 actions 最多三项，包含具体任务、原因和可检查的完成标准 check；course_id 只选提供的值或 null。
-事实分析中的数字必须来自记录，不创造日期、百分比、排名、能力分或学习时长。
+事实分析中的数字必须来自记录，不创造日期、百分比、排名、能力分或学习时长。单项成绩需引用唯一一份测验并区分首次和最近，概述仅提累计次数和最近一次成绩。
 actions 是未来建议，可以使用练习示例的数字或建议练习数量，不能写成既有成绩。
 正文不得出现字段名或证据 ID，引用交给 evidence_ids；不要在正文反复解释数据限制。
 只复述判题反馈明确支持的结论，不扩充未提供的能力细节。
@@ -64,15 +64,17 @@ export async function runGrowthReport(input: {
 	const reader = (tool: "read_quiz" | "read_chapter" | "read_textbook", label: string): AgentTool<any> => ({
 		name: tool,
 		label,
-		description: `只读：读取目录中 ${tool} 工具对应证据的详情（需要目录里的 evidence_id 原值）。`,
-		parameters: READ,
+		description: `只读：读取目录中 ${tool} 对应的详情，使用 evidence_id 原值。` + (tool === "read_quiz" ? "首次省略 cursor，续读时传入该字段的 next_cursor 和相同的 evidence_id。" : ""),
+		parameters: tool === "read_quiz" ? obj({ evidence_id: str(), cursor: opt(str()) }) : READ,
 		async execute(_id, params: any) {
 			if (reads >= MAX_EVIDENCE_READS) return text(`查证次数已达上限 ${MAX_EVIDENCE_READS}，请直接提交报告。`, { isError: true });
 			reads += 1;
 			const id = String(params?.evidence_id ?? "");
-			const result = await input.backend.readReportEvidence(input.userUid, tool, id);
+			const cursor = typeof params?.cursor === "string" ? params.cursor : undefined;
+			if (cursor !== undefined && !Object.hasOwn(details, id)) return text("请先读取该测验的首段。", { isError: true });
+			const result = await input.backend.readReportEvidence(input.userUid, tool, id, cursor);
 			if (!result.ok) return text(`无法读取：${result.issue}`, { isError: true });
-			details[id] = result.text;
+			details[result.detail_id ?? id] = result.text;
 			return text(result.text);
 		},
 	});

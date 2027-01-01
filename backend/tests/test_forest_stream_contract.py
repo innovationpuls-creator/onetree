@@ -30,7 +30,7 @@ QUESTIONS = [
         "question_id": "q1",
         "type": "single_choice",
         "prompt": "题目",
-        "options": [],
+        "options": [{"option_id": "A", "text": "甲"}, {"option_id": "B", "text": "乙"}],
         "points": 100,
     }
 ]

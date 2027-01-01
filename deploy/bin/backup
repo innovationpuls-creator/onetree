@@ -72,7 +72,7 @@ def _main() -> int:
         raise RuntimeError("必须通过 TARGET_DATABASE_URL 指定维护态数据库连接")
     if os.environ.get("ONETREE_MAINTENANCE_MODE") != "1":
         raise RuntimeError("仅允许在 ONETREE_MAINTENANCE_MODE=1 时备份")
-    repository = DEPLOY_DIR.parent.resolve()
+    repository = Path(os.getenv("ONETREE_APP_ROOT", DEPLOY_DIR.parent)).resolve()
     raw_uploads_source = arguments.uploads_source.expanduser()
     raw_snapshot_root = arguments.snapshot_root.expanduser()
     reject_symlink_backup_paths(raw_uploads_source, raw_snapshot_root)
@@ -128,13 +128,13 @@ def _main() -> int:
                 )
                 validation_bundle = validation_directory / "snapshot.tar"
                 create_bundle_archive(validation_directory, validation_bundle)
-                run_process_group(
+                validation = run_process_group(
                     [
                         str(DEPLOY_DIR / "bin" / "import-bundle"),
                         str(validation_bundle),
                         "--validate-only",
                     ],
-                    check=True,
+                    check=False,
                     capture_output=True,
                     text=True,
                     env={
@@ -142,6 +142,13 @@ def _main() -> int:
                         "TARGET_DATABASE_URL": maintenance_database_url,
                     },
                 )
+                if validation.returncode:
+                    reason = "数据库架构或迁移检查失败"
+                    if "教材文件或模型凭据校验失败" in validation.stderr:
+                        reason = "教材文件或模型凭据校验失败"
+                    if "extension" in validation.stderr and "vector" in validation.stderr:
+                        reason = "恢复环境缺少 vector 扩展"
+                    raise RuntimeError(f"备份恢复预检失败，{reason}")
             finally:
                 shutil.rmtree(validation_directory, ignore_errors=True)
             snapshot = publish_snapshot(staging, snapshot_root, snapshot_id)

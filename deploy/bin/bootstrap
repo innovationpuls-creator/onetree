@@ -716,12 +716,13 @@ import_migration_bundle() {
       --user 0:0 \
       --volume "$BUNDLE_PATH:$BUNDLE_PATH:ro" \
       --entrypoint /opt/onetree/deploy/bin/import-bundle \
+      -e ONETREE_SOURCE_MODEL_KEY \
       -e TARGET_DATABASE_URL \
       -e ONETREE_MAINTENANCE_MODE \
       -e UPLOADS_OWNER_UID \
       -e UPLOADS_OWNER_GID \
       backend \
-      "$BUNDLE_PATH" \
+      --first-import "$BUNDLE_PATH" \
       /var/lib/onetree/knowledge-base-uploads
 }
 
@@ -804,6 +805,11 @@ main() {
   configure_swap
   configure_firewall
   clone_repository
+  (
+    # shellcheck disable=SC1091
+    source "$ONETREE_INSTALL_ROOT/deploy/lib/common.sh"
+    require_green_commit "$(git -C "$ONETREE_INSTALL_ROOT" rev-parse HEAD)"
+  )
   if [[ "$PARTIAL_INSTALL" -eq 1 ]]; then
     load_or_generate_secrets || {
       bootstrap_error "existing production secrets are incomplete or duplicated"

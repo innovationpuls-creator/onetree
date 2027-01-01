@@ -16,13 +16,17 @@ def _is_strict_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _option_id(value: object) -> str:
+    return value if isinstance(value, str) and value.strip() else ""
+
+
 def _normalize_options(options_raw: object) -> list[dict[str, str]]:  # noqa: C901
     if not isinstance(options_raw, list):
         return []
     normalized_opts = []
     for idx, opt in enumerate(options_raw):
         if isinstance(opt, dict):
-            option_id = _clean_text(opt.get("option_id"))
+            option_id = _option_id(opt.get("option_id"))
             text = _clean_text(opt.get("text"))
             if not option_id:
                 option_id = chr(65 + idx)
@@ -63,6 +67,23 @@ def _normalize_options(options_raw: object) -> list[dict[str, str]]:  # noqa: C9
     return normalized_opts
 
 
+def _correct_id(item: dict, options: list[dict[str, str]]) -> str:
+    answer = _option_id(item.get("correct_option_id"))
+    raw = item.get("options")
+    if options and isinstance(raw, list):
+        explicit = {
+            _option_id(opt.get("option_id"))
+            for opt in raw
+            if isinstance(opt, dict) and opt.get("option_id")
+        }
+        if answer in explicit or len(explicit) == len(options):
+            return answer
+    answer = answer.strip()
+    if len(answer) > 2 and answer[1] in (".", ":", "、", " "):
+        return answer[0].upper()
+    return answer.upper()
+
+
 def normalize_quiz_questions(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not value:
         raise ValueError("题目不能为空")
@@ -81,15 +102,8 @@ def normalize_quiz_questions(value: object) -> list[dict[str, Any]]:
         if not _is_strict_int(points) or points < 0:
             raise ValueError("题目分值必须是非负整数")
 
-        correct_val = _clean_text(item.get("correct_option_id")).strip()
-        if (
-            len(correct_val) > 2
-            and correct_val[0].isalpha()
-            and correct_val[1] in (".", ":", "、", " ")
-        ):
-            correct_option_id = correct_val[0].upper()
-        else:
-            correct_option_id = correct_val.upper()
+        options = _normalize_options(item.get("options"))
+        correct_option_id = _correct_id(item, options)
 
         kp_ids = item.get("knowledge_point_ids")
         if isinstance(kp_ids, list):
@@ -103,7 +117,7 @@ def normalize_quiz_questions(value: object) -> list[dict[str, Any]]:
                 "question_id": question_id,
                 "type": question_type,
                 "prompt": prompt,
-                "options": _normalize_options(item.get("options")),
+                "options": options,
                 "correct_option_id": correct_option_id,
                 "starter_code": _clean_text(item.get("starter_code")),
                 "image_prompt": _clean_text(item.get("image_prompt")),
@@ -132,7 +146,11 @@ def validate_quiz_code_evidence(questions: list[dict], code_sections: set[str]) 
 
 
 def validate_generated_quiz(
-    value: object, *, code_sections: set[str] | None = None
+    value: object,
+    *,
+    code_sections: set[str] | None = None,
+    allowed_sections: set[str] | None = None,
+    knowledge_points: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     questions = normalize_quiz_questions(value)
     if len(questions) != 3 or sum(q["type"] == "single_choice" for q in questions) != 1:
@@ -147,7 +165,40 @@ def validate_generated_quiz(
     if any(q["type"] == "code" and not q["starter_code"] for q in questions):
         raise ValueError("代码题必须提供 starter_code")
     validate_quiz_code_evidence(questions, code_sections or set())
+    _validate_question_fields(questions, allowed_sections, knowledge_points)
     return questions
+
+
+def _validate_question_fields(
+    questions: list[dict],
+    allowed_sections: set[str] | None,
+    knowledge_points: set[str] | None,
+) -> None:
+    for question in questions:
+        if question["type"] == "single_choice":
+            options = question["options"]
+            ids = {option["option_id"] for option in options}
+            if (
+                len(ids) < 2
+                or "" in ids
+                or len(ids) != len(options)
+                or question["correct_option_id"] not in ids
+                or any(not option["text"] for option in options)
+            ):
+                raise ValueError("单选题的选项或正确答案无效")
+        if question["type"] == "image_upload" and not question["image_prompt"]:
+            raise ValueError("图片题缺少图片要求")
+        if (
+            allowed_sections is not None
+            and (allowed_sections or question.get("source_section_id"))
+            and question.get("source_section_id") not in allowed_sections
+        ):
+            raise ValueError("出题小节无效")
+        if (
+            knowledge_points is not None
+            and not set(question["knowledge_point_ids"]) <= knowledge_points
+        ):
+            raise ValueError("知识点不属于本章")
 
 
 def _expected_question_points(questions: list[dict[str, Any]]) -> dict[str, int]:

@@ -89,6 +89,32 @@ valid_backup_id() {
   [[ "$1" =~ ^[0-9]{8}T[0-9]{6}\.[0-9]{6}Z$ ]]
 }
 
+# Keep the verified maintenance tools available when checkout swaps the
+# application version. Git and Alembic checks still use the snapshot checkout.
+pin_operations() {
+  ONETREE_OPERATIONS="$(mktemp -d)"
+  cp -R "${1:-$ONETREE_ROOT/deploy}" "$ONETREE_OPERATIONS/deploy"
+}
+
+cleanup_operations() {
+  if [[ -n "$ONETREE_OPERATIONS" ]]; then
+    rm -rf -- "$ONETREE_OPERATIONS"
+  fi
+}
+
+require_green_commit() {
+  local sha="$1"
+  [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || return 1
+  curl -fsS --max-time 20 \
+    "https://api.github.com/repos/innovationpuls-creator/onetree/actions/workflows/production.yml/runs?event=push&branch=main&head_sha=$sha&per_page=1" |
+    python3 -c '
+import json, sys
+runs = json.load(sys.stdin)["workflow_runs"]
+ok = runs and runs[0]["head_sha"] == sys.argv[1] and runs[0]["conclusion"] == "success"
+sys.exit(0 if ok else "该提交尚未通过 Production readiness")
+' "$sha"
+}
+
 create_deployment_backup() {
   local database_url="$1"
   local target_database_url="$2"
@@ -99,10 +125,12 @@ create_deployment_backup() {
       TARGET_DATABASE_URL="$target_database_url" \
       ONETREE_MAINTENANCE_MODE=1 \
       compose --profile operations run --rm \
+      --volume "$ONETREE_OPERATIONS/deploy:/operations:ro" \
+      --entrypoint /operations/bin/backup -e ONETREE_APP_ROOT=/opt/onetree \
       -e DATABASE_URL \
       -e TARGET_DATABASE_URL \
       -e ONETREE_MAINTENANCE_MODE \
-      backup
+      backup /backups "$ONETREE_UPLOADS_PATH"
   )"; then
     deployment_error "backup command failed"
     return 1
@@ -127,6 +155,8 @@ restore_deployment_backup() {
     compose --profile operations run --rm \
     -e TARGET_DATABASE_URL \
     -e ONETREE_MAINTENANCE_MODE \
+    --volume "$ONETREE_OPERATIONS/deploy:/operations:ro" \
+    --entrypoint /operations/bin/restore -e ONETREE_APP_ROOT=/opt/onetree \
     restore "/backups/$backup_id" "$ONETREE_UPLOADS_PATH"
 }
 
@@ -139,7 +169,9 @@ start_production_stack() {
 }
 
 run_production_smoke() {
-  compose --profile operations run --rm smoke
+  compose --profile operations run --rm \
+    --volume "$ONETREE_OPERATIONS/deploy:/operations:ro" \
+    --entrypoint /operations/bin/smoke smoke
 }
 
 current_image_id() {

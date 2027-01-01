@@ -56,6 +56,12 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+function requireProvider(config: ReturnType<typeof makeConfig>) {
+	const provider = config.providers[0];
+	if (!provider) throw new Error("测试配置缺少服务商");
+	return provider;
+}
+
 describe("ModelConfigPage — providers (AC-3)", () => {
 	it("shows masked keys only and the provider status", async () => {
 		stubFetch(baseHandlers());
@@ -116,7 +122,7 @@ describe("ModelConfigPage — providers (AC-3)", () => {
 	it("adds a custom model with capability tags and Compat settings", async () => {
 		const config = makeConfig();
 		config.providers.push({
-			...config.providers[0]!,
+			...requireProvider(config),
 			provider_id: "my-relay",
 			display_name: "My Relay",
 			is_builtin: false,
@@ -174,7 +180,7 @@ describe("ModelConfigPage — providers (AC-3)", () => {
 	it("rejects invalid Compat JSON before calling the API", async () => {
 		const config = makeConfig();
 		config.providers.push({
-			...config.providers[0]!,
+			...requireProvider(config),
 			provider_id: "my-relay",
 			display_name: "My Relay",
 			is_builtin: false,
@@ -425,7 +431,7 @@ describe("OAuth dialog (AC-3)", () => {
 	it("opens from ?reauth, shows the auth link and completes with a pasted callback URL", async () => {
 		const config = makeConfig();
 		config.providers.push({
-			...config.providers[0]!,
+			...requireProvider(config),
 			provider_id: "anthropic",
 			display_name: "Claude 订阅",
 			auth_type: "oauth",

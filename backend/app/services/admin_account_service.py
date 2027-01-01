@@ -38,6 +38,7 @@ from app.schemas import (
     AdminAccountImportResponse,
     AdminAccountUpdateRequest,
     UserRead,
+    canonical_identifier,
     validate_account_identifier,
 )
 from app.services.auth_service import find_user, to_user_read
@@ -74,7 +75,8 @@ def create_account(
     user = User(
         uid=str(uuid4()),
         username=payload.username,
-        identifier=payload.identifier,
+        identifier=canonical_identifier(payload.identifier),
+        identifier_display=payload.identifier,
         role=payload.role,
         school=payload.school,
         major=payload.major,
@@ -137,7 +139,7 @@ def update_account(
             detail="账号不存在",
         )
 
-    if payload.identifier != user.identifier:
+    if canonical_identifier(payload.identifier) != user.identifier:
         try:
             validate_account_identifier(payload.identifier)
         except ValueError as exc:
@@ -152,7 +154,8 @@ def update_account(
     _ensure_not_self_lockout(user, current_user, payload.role, payload.is_active)
 
     user.username = payload.username
-    user.identifier = payload.identifier
+    user.identifier = canonical_identifier(payload.identifier)
+    user.identifier_display = payload.identifier
     user.role = payload.role
     user.school = payload.school
     user.major = payload.major
@@ -214,7 +217,7 @@ def batch_accounts(
     user_query = select(User).where(User.uid.in_(payload.uids))
     user_query = (
         user_query.order_by(User.uid)
-        .with_for_update()
+        .with_for_update(key_share=payload.action == "delete")
         .execution_options(populate_existing=True)
     )
     users = session.exec(user_query).all()
@@ -284,7 +287,7 @@ def import_accounts(
     # succeeded row so a repeated row never silently turns into an update.
     seen_identifiers: set[str] = set()
     for row_number, row in rows:
-        identifier = (row.get("identifier") or "").strip()
+        identifier = canonical_identifier(row.get("identifier") or "")
         try:
             outcome = _import_account_row(
                 session=session,
@@ -341,7 +344,7 @@ def _import_account_row(
 ) -> str:
     values = {
         "username": _required(row, "username"),
-        "identifier": identifier,
+        "identifier": (row.get("identifier") or "").strip(),
         "password": row.get("password") or None,
         "role": _parse_role(row.get("role")),
         "is_active": _parse_bool(row.get("is_active")),
@@ -380,6 +383,7 @@ def _import_account_row(
         try:
             with session.begin_nested():
                 existing.username = payload.username
+                existing.identifier_display = payload.identifier
                 existing.role = payload.role
                 existing.is_active = payload.is_active
                 existing.school = payload.school
@@ -402,7 +406,8 @@ def _import_account_row(
         account = User(
             uid=str(uuid4()),
             username=payload.username,
-            identifier=payload.identifier,
+            identifier=canonical_identifier(payload.identifier),
+            identifier_display=payload.identifier,
             role=payload.role,
             school=payload.school,
             major=payload.major,
@@ -451,7 +456,7 @@ def export_accounts(session: Session) -> str:
         writer.writerow(
             {
                 "username": user.username,
-                "identifier": user.identifier,
+                "identifier": user.display_identifier,
                 "password": "",
                 "role": user.role,
                 "is_active": "true" if user.is_active else "false",
@@ -465,6 +470,14 @@ def export_accounts(session: Session) -> str:
 
 def _delete_accounts(session: Session, users: list[User]) -> None:
     uids = [user.uid for user in users]
+    # Serialise learning writes, but allow FK key-share checks while a publication
+    # holds a gap lock. Upgrade to DELETE only after all gap updates finish.
+    session.exec(
+        select(User.uid)
+        .where(User.uid.in_(uids))
+        .order_by(User.uid)
+        .with_for_update(key_share=True)
+    ).all()
     _ensure_no_owned_programs(session, uids)
     try:
         for uid in uids:

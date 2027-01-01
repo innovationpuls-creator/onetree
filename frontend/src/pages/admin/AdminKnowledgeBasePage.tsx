@@ -1,5 +1,6 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiRequestError } from "../../api/http";
 import {
 	type AdminKnowledgeBaseApi,
 	adminKnowledgeBaseApi as defaultKnowledgeBaseApi,
@@ -21,6 +22,7 @@ import {
 	type AdminKnowledgeBaseAgentStreamStep,
 } from "./AdminKnowledgeBaseAgent";
 import { AdminTextbookBrowser } from "./AdminTextbookBrowser";
+import { KnowledgeSourceManager } from "./KnowledgeSourceManager";
 import { OutlineEditor } from "./OutlineEditor";
 import "./admin.css";
 
@@ -159,6 +161,7 @@ export function AdminKnowledgeBasePage({
 	const [lastResponse, setLastResponse] =
 		useState<KnowledgeBaseAgentResponse | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [staleTextbook, setStaleTextbook] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [isEditingOutline, setIsEditingOutline] = useState(false);
 
@@ -196,6 +199,7 @@ export function AdminKnowledgeBasePage({
 				if (signal?.aborted) return;
 				setSources(nextSources);
 				setTextbooks(nextTextbooks);
+				setStaleTextbook(false);
 				setGaps(nextGaps);
 				setSelectedTextbookId(
 					(current) => current || nextTextbooks[0]?.textbook_id || "",
@@ -435,9 +439,18 @@ export function AdminKnowledgeBasePage({
 			const updated = await knowledgeBaseApi.publishTextbook(
 				token,
 				selectedTextbook.textbook_id,
+				selectedTextbook.content_revision,
 			);
 			replaceTextbook(updated);
 		} catch (publishError) {
+			if (
+				publishError instanceof ApiRequestError &&
+				publishError.status === 409
+			) {
+				setStaleTextbook(true);
+				setError("教材内容已变化，请刷新知识库并重新查看教材后再操作。");
+				return;
+			}
 			setError(
 				publishError instanceof Error ? publishError.message : "教材发布失败",
 			);
@@ -455,9 +468,18 @@ export function AdminKnowledgeBasePage({
 				const updated = await knowledgeBaseApi.unpublishTextbook(
 					token,
 					textbook.textbook_id,
+					textbook.content_revision,
 				);
 				replaceTextbook(updated);
 			} catch (unpublishError) {
+				if (
+					unpublishError instanceof ApiRequestError &&
+					unpublishError.status === 409
+				) {
+					setStaleTextbook(true);
+					setError("教材内容已变化，请刷新知识库并重新查看教材后再操作。");
+					return;
+				}
 				setError(
 					unpublishError instanceof Error
 						? unpublishError.message
@@ -476,7 +498,11 @@ export function AdminKnowledgeBasePage({
 			setBusy(true);
 			setError(null);
 			try {
-				await knowledgeBaseApi.deleteTextbook(token, textbook.textbook_id);
+				await knowledgeBaseApi.deleteTextbook(
+					token,
+					textbook.textbook_id,
+					textbook.content_revision,
+				);
 				setTextbooks((current) =>
 					current.filter((item) => item.textbook_id !== textbook.textbook_id),
 				);
@@ -484,6 +510,14 @@ export function AdminKnowledgeBasePage({
 					current === textbook.textbook_id ? "" : current,
 				);
 			} catch (deleteError) {
+				if (
+					deleteError instanceof ApiRequestError &&
+					deleteError.status === 409
+				) {
+					setStaleTextbook(true);
+					setError("教材内容已变化，请刷新知识库并重新查看教材后再操作。");
+					return;
+				}
 				setError(
 					deleteError instanceof Error ? deleteError.message : "教材删除失败",
 				);
@@ -580,6 +614,34 @@ export function AdminKnowledgeBasePage({
 				</div>
 			</header>
 
+			{token && (
+				<KnowledgeSourceManager
+					token={token}
+					sources={sources}
+					onRefresh={loadKnowledgeBase}
+					onUploaded={async ({ textbook, job }) => {
+						setTextbooks((current) => [
+							textbook,
+							...current.filter(
+								(item) => item.textbook_id !== textbook.textbook_id,
+							),
+						]);
+						setSelectedTextbookId(textbook.textbook_id);
+						setActiveTab("browser");
+						const signal = ingestionScope.current?.signal;
+						if (!signal) return;
+						const completed = await pollIngestionJobUntilTerminal(
+							knowledgeBaseApi,
+							token,
+							job,
+							signal,
+						);
+						assertIngestionJobSucceeded(completed);
+						await loadKnowledgeBase(signal);
+					}}
+				/>
+			)}
+
 			<Tabs
 				className="admin-page-tabs"
 				ariaLabel="知识库视图"
@@ -595,7 +657,7 @@ export function AdminKnowledgeBasePage({
 
 			{activeTab === "agent" ? (
 				<AdminKnowledgeBaseAgent
-					isBusy={busy}
+					isBusy={busy || staleTextbook}
 					sources={sources}
 					textbooks={textbooks}
 					gaps={gaps.filter((gap) => gap.status !== "closed")}
@@ -626,7 +688,7 @@ export function AdminKnowledgeBasePage({
 					selectedTextbookId={selectedTextbookId}
 					selectedTextbook={selectedTextbook}
 					selectedTextbookSections={selectedTextbookSections}
-					isBusy={busy}
+					isBusy={busy || staleTextbook}
 					onSelectTextbook={(textbookId) => setSelectedTextbookId(textbookId)}
 					onOrganizeSelected={organizeSelected}
 					onPublishSelected={publishSelected}

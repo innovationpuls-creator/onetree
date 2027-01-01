@@ -50,6 +50,7 @@ from app.services.section_index_text import (
     split_chunks,
 )
 from app.services.section_search_service import search_sections
+from app.services.worker_health_service import WORKER_HEARTBEAT_NAME
 from app.workers import knowledge_base_worker as worker
 from app.workers.knowledge_base_worker import _SectionIndexer
 from tests.fixtures.knowledge_base import enabled_source, textbook
@@ -342,8 +343,8 @@ def test_worker_waits_before_retrying(engine: Engine) -> None:
         assert indexer.run_once(session) is True
         state = session.exec(select(TextbookIndexState)).one()
         assert state.embedding_model == "fake@1"
-        heartbeat = session.exec(select(WorkerHeartbeat)).one()
-        assert heartbeat.worker_id == "worker-1"
+        heartbeat = session.get(WorkerHeartbeat, WORKER_HEARTBEAT_NAME)
+        assert heartbeat and heartbeat.worker_id == "worker-1"
 
 
 def _more_textbooks(engine: Engine) -> None:
@@ -632,7 +633,7 @@ def _stored_sections(engine: Engine) -> list[tuple[str, str]]:
             .where(TextbookSectionContent.textbook_id == "tb-again")
             .order_by(TextbookSectionContent.order_index)
         ).all()
-        return [(row.section_id, row.content_zh) for row in rows]
+        return [(row.section_id, row.content_original) for row in rows]
 
 
 def test_organizing_a_draft_again_replaces_sections_with_the_same_ids(
@@ -690,6 +691,12 @@ def test_invalidating_waits_for_an_index_being_stored(
             commit = session.commit
 
             def commit_later() -> None:
+                # Only pause publication, after the separate claim/renew commits.
+                if not any(
+                    isinstance(r, index_service.TextbookIndexState) for r in session.new
+                ):
+                    commit()
+                    return
                 session.flush()
                 written.set()
                 release.wait(10)
@@ -915,7 +922,8 @@ def test_the_worker_holds_no_transaction_during_any_batch(
     with Session(engine) as session:
         assert indexer.run_once(session)  # the text
         assert indexer.run_once(session)  # the vectors, several batches
-        assert session.exec(select(WorkerHeartbeat)).one().worker_id == "worker-1"
+        heartbeat = session.get(WorkerHeartbeat, "worker-1")
+        assert heartbeat and heartbeat.worker_id == "worker-1"
     assert len(held) > 2 and set(held) == {0}
 
 
@@ -1155,3 +1163,37 @@ def test_a_database_error_in_the_vector_query_falls_back_to_words(
     answer = _search(engine, client, "stack")
     assert answer["mode"] == "full_text"
     assert {row["textbook_id"] for row in answer["results"]} == {"tb"}
+
+
+@pytest.mark.parametrize("indexes", [[0, 0], [1, 2], [0], [False, 1], [0, 2]])
+def test_embedding_rows_must_have_one_integer_index_per_input(indexes):
+    from app.services.embedding_client import EmbeddingUnavailable
+
+    def response(request):
+        return httpx.Response(
+            200, json={"data": [{"index": i, "embedding": [1.0, 2.0]} for i in indexes]}
+        )
+
+    client = EmbeddingClient(
+        EmbeddingSettings("http://model", "test", 2, "", ""),
+        httpx.MockTransport(response),
+    )
+    with pytest.raises(EmbeddingUnavailable):
+        client.embed_passages(["abc", "def"])
+
+
+def test_second_worker_does_not_embed_an_active_claim(engine):
+    _index(engine, None)
+    fake = FakeEmbeddings()
+    results = []
+
+    def competing_worker():
+        with Session(engine) as another:
+            results.append(
+                index_service.refresh_next_textbook(another, FakeEmbeddings().client())
+            )
+
+    fake.on_request = competing_worker
+    with Session(engine) as session:
+        assert index_service.refresh_next_textbook(session, fake.client()) == "indexed"
+    assert results and set(results) == {"idle"}

@@ -69,6 +69,7 @@ from app.services.knowledge_base_service import (
     lock_textbook_for_update,
     publish_textbook,
     textbook_payload_covers_topic,
+    update_knowledge_source,
     update_textbook_outline,
     upsert_structured_textbook,
 )
@@ -191,7 +192,34 @@ def _register_source_routes(
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> KnowledgeSource:
-        return create_knowledge_source(session, KnowledgeSource(**payload.model_dump()))
+        try:
+            return create_knowledge_source(
+                session, KnowledgeSource(**payload.model_dump())
+            )
+        except IntegrityError as exc:
+            session.rollback()
+            if getattr(exc.orig, "pgcode", None) != "23505":
+                raise
+            raise HTTPException(409, "该来源编号已存在，请刷新后编辑。") from exc
+
+    @router.put(
+        "/api/admin/knowledge-base/sources/{source_id:path}",
+        response_model=KnowledgeSourceRead,
+    )
+    def revise_admin_source(
+        source_id: str,
+        payload: KnowledgeSourceCreateRequest,
+        _: User = Depends(require_admin),
+        session: Session = Depends(session_dependency),
+    ) -> KnowledgeSource:
+        if source_id != payload.source_id:
+            raise HTTPException(422, "不能修改来源编号。")
+        try:
+            return update_knowledge_source(
+                session, source_id, **payload.model_dump(exclude={"source_id"})
+            )
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
 
 def _register_textbook_routes(
@@ -248,6 +276,7 @@ def _register_textbook_routes(
     )
     def publish_admin_textbook(
         textbook_id: str,
+        expected_revision: int = Query(..., ge=0),
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> Textbook:
@@ -258,7 +287,9 @@ def _register_textbook_routes(
                 detail="已归档教材不能发布。",
             )
         try:
-            return publish_textbook(session, textbook_id)
+            return publish_textbook(
+                session, textbook_id, expected_revision=expected_revision
+            )
         except TextbookIngestionConflictError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -308,10 +339,12 @@ def _register_textbook_lifecycle_routes(
     )
     def unpublish_admin_textbook(
         textbook_id: str,
+        expected_revision: int = Query(..., ge=0),
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> Textbook:
         textbook = _get_textbook_or_404(session, textbook_id, for_update=True)
+        _check_revision(textbook, expected_revision)
         if textbook.student_availability_status != "published":
             session.rollback()
             raise HTTPException(
@@ -332,10 +365,11 @@ def _register_textbook_lifecycle_routes(
     )
     def delete_admin_textbook(
         textbook_id: str,
+        expected_revision: int = Query(..., ge=0),
         _: User = Depends(require_admin),
         session: Session = Depends(session_dependency),
     ) -> Response:
-        _delete_or_archive_textbook(session, textbook_id)
+        _delete_or_archive_textbook(session, textbook_id, expected_revision)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -811,7 +845,14 @@ def _has_untracked_ingestion_job(
     return session.exec(statement.limit(1)).first() is not None
 
 
-def _delete_or_archive_textbook(session: Session, textbook_id: str) -> None:
+def _check_revision(textbook: Textbook, expected_revision: int | None) -> None:
+    if expected_revision is not None and textbook.content_revision != expected_revision:
+        raise HTTPException(409, "教材已变化，请刷新并重新预览。")
+
+
+def _delete_or_archive_textbook(
+    session: Session, textbook_id: str, expected_revision: int | None = None
+) -> None:
     # Lock order: ingestion job (asc job_id) -> textbook -> index state.
     # If a concurrent creator inserted a job between locking jobs and locking
     # the textbook, roll back and retry so autoflush never locks an unlocked
@@ -819,6 +860,7 @@ def _delete_or_archive_textbook(session: Session, textbook_id: str) -> None:
     for _ in range(MAX_DELETE_LOCK_RETRIES):
         locked_jobs = lock_ingestion_jobs_for_textbook(session, textbook_id)
         textbook = _get_textbook_or_404(session, textbook_id, for_update=True)
+        _check_revision(textbook, expected_revision)
         if textbook.student_availability_status == "draft" and not _has_student_binding(
             session, textbook_id
         ):
@@ -829,6 +871,7 @@ def _delete_or_archive_textbook(session: Session, textbook_id: str) -> None:
                 continue
             _delete_draft_textbook(session, textbook, locked_jobs=locked_jobs)
             return
+        textbook.content_revision += 1
         textbook.student_availability_status = "archived"
         textbook.archived_at = datetime.now(timezone.utc)
         session.add(textbook)

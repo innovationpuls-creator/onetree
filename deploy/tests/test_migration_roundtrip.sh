@@ -159,6 +159,30 @@ SOURCE_TREE_HASH="$TMP_DIR/source-tree.sha256"
   find . -type f -print0 | sort -z | xargs -0 shasum -a 256
 ) > "$SOURCE_TREE_HASH"
 
+# Documented stop-writes requirement: detect either kind of concurrent
+# filesystem change even when the database rows themselves did not change.
+mkdir "$TMP_DIR/race-bin"
+cat > "$TMP_DIR/race-bin/pg_dump" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+"$REAL_DUMP" "$@"
+if [[ "$MUTATION" == add ]]; then
+  printf 'changed' > "$MARKER"
+else
+  rm "$MARKER"
+fi
+SH
+chmod +x "$TMP_DIR/race-bin/pg_dump"
+for mutation in add remove; do
+  if REAL_DUMP="$(command -v pg_dump)" MUTATION="$mutation" MARKER="$SOURCE_UPLOADS/race.txt" \
+      PATH="$TMP_DIR/race-bin:$PATH" "$REPO_ROOT/deploy/bin/export-local-data" \
+      --repo-root "$FAKE_REPO" "$TMP_DIR/race.tar" >"$TMP_DIR/race.log" 2>&1; then
+    printf 'undetected upload mutation %s\n' "$mutation" >&2
+    exit 1
+  fi
+  grep -q '导出期间教材发生变更' "$TMP_DIR/race.log"
+  test ! -e "$TMP_DIR/race.tar"
+done
 MISSING_ACCOUNT_BUNDLE="$TMP_DIR/missing-account.tar"
 DATABASE_URL="$SOURCE_URL" uv run --no-env-file python - <<'PY'
 import os
@@ -319,10 +343,11 @@ printf '%s\n' \
   'wait "$child"' \
   > "$VERIFY_SIGNAL_BIN/uv"
 chmod 700 "$VERIFY_SIGNAL_BIN/uv"
+python3 -m venv --without-pip "$TMP_DIR/isolated"
 TMPDIR="$VERIFY_SIGNAL_TMP" PATH="$VERIFY_SIGNAL_BIN:$PATH" \
   VERIFY_SIGNAL_MARKER="$VERIFY_SIGNAL_MARKER" \
   VERIFY_SIGNAL_CHILD_PID="$VERIFY_SIGNAL_CHILD_PID" \
-  "$REPO_ROOT/deploy/bin/verify-bundle" "$BAD_SCHEMA_BUNDLE" >/dev/null 2>&1 &
+  "$TMP_DIR/isolated/bin/python3" "$REPO_ROOT/deploy/bin/verify-bundle" "$BAD_SCHEMA_BUNDLE" >/dev/null 2>&1 &
 VERIFY_SIGNAL_PID=$!
 for _ in {1..100}; do
   if [[ -f "$VERIFY_SIGNAL_MARKER" ]]; then
@@ -392,17 +417,17 @@ with psycopg2.connect(os.environ["MAINTENANCE_URL"]) as connection:
 PY
 }
 
-for invalid_bundle in "$MISSING_ACCOUNT_BUNDLE" "$BAD_SCHEMA_BUNDLE"; do
-  if TARGET_DATABASE_URL="$TARGET_URL" ONETREE_MAINTENANCE_MODE=1 \
-    "$REPO_ROOT/deploy/bin/import-bundle" "$invalid_bundle" "$TARGET_UPLOADS" \
-    >/dev/null 2>&1; then
-    printf '%s\n' 'invalid migration bundle unexpectedly imported' >&2
-    exit 1
-  fi
-  assert_target_unchanged
-  assert_no_validation_databases
-  test -z "$(find "$TMP_DIR" -maxdepth 1 -type d -name '.migration-import.*' -print -quit)"
-done
+TARGET_DATABASE_URL="$TARGET_URL" ONETREE_MAINTENANCE_MODE=1 \
+  "$REPO_ROOT/deploy/bin/import-bundle" "$MISSING_ACCOUNT_BUNDLE" --validate-only
+if TARGET_DATABASE_URL="$TARGET_URL" ONETREE_MAINTENANCE_MODE=1 \
+  "$REPO_ROOT/deploy/bin/import-bundle" "$BAD_SCHEMA_BUNDLE" "$TARGET_UPLOADS" \
+  >/dev/null 2>&1; then
+  printf '%s\n' 'invalid migration bundle unexpectedly imported' >&2
+  exit 1
+fi
+assert_target_unchanged
+assert_no_validation_databases
+test -z "$(find "$TMP_DIR" -maxdepth 1 -type d -name '.migration-import.*' -print -quit)"
 
 DROPDB_INJECT_DIR="$TMP_DIR/dropdb-inject"
 DROPDB_INJECT_MARKER="$TMP_DIR/dropdb-inject-marker"
@@ -537,3 +562,93 @@ TARGET_TREE_HASH="$TMP_DIR/target-tree.sha256"
 cmp "$SOURCE_TREE_HASH" "$TARGET_TREE_HASH"
 test ! -e "$TARGET_UPLOADS/stale.txt"
 printf '%s\n' 'migration roundtrip passed'
+
+# Each restore replaces a current database with a dump missing newer FKs
+# or child tables. Upgrade back to head before exercising the next version.
+for revision in 0012_textbook_content_revision 0016_weakness_section_source \
+                0018_program_draft 0006_admin_program_drop_embed; do
+  REVISION="$revision" DATABASE_URL="$SOURCE_URL" uv run --no-env-file python - <<'PY'
+import os
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
+url = os.environ["DATABASE_URL"]
+assert make_url(url).database.startswith("onetree_migration_source_")
+with create_engine(url).begin() as conn:
+    conn.exec_driver_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+config = Config("alembic.ini")
+config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+# 0001 imports live metadata. Downgrade from head to remove later tables.
+command.upgrade(config, "head")
+command.downgrade(config, os.environ["REVISION"])
+PY
+  "$REPO_ROOT/deploy/bin/export-local-data" --repo-root "$FAKE_REPO" "$TMP_DIR/$revision.tar"
+  TARGET_DATABASE_URL="$TARGET_URL" ONETREE_MAINTENANCE_MODE=1 \
+    "$REPO_ROOT/deploy/bin/import-bundle" "$TMP_DIR/$revision.tar" "$TARGET_UPLOADS"
+  REVISION="$revision" DATABASE_URL="$TARGET_URL" uv run --no-env-file python - <<'PY'
+import os
+from sqlalchemy import create_engine, inspect, text
+from app.migration_state import migrate_to_head, assert_schema_at_head
+
+engine = create_engine(os.environ["DATABASE_URL"])
+with engine.connect() as conn:
+    revision = os.environ["REVISION"]
+    assert conn.scalar(text("SELECT version_num FROM alembic_version")) == revision
+    assert inspect(conn).has_table("user_model_provider") == (not revision.startswith("0006_"))
+    assert not inspect(conn).has_table("chaptergenerationlease")
+    assert not conn.scalar(text("SELECT count(*) FROM pg_constraint WHERE conname='fk_custom_model_provider'"))
+migrate_to_head(engine)
+assert_schema_at_head(engine)
+print(f"Restored {revision} over head and upgraded again")
+PY
+done
+
+DATABASE_URL="$TARGET_URL" UPLOADS="$SOURCE_UPLOADS" uv run --no-env-file python - <<'PY'
+import os
+from pathlib import Path
+from sqlmodel import Session, create_engine
+from app.core.crypto import SecretCipher
+from app.database import DEMO_USER_UID, DEMO_USER_IDENTIFIER
+from app.models import User, UserModelProvider, Textbook
+engine = create_engine(os.environ["DATABASE_URL"])
+book="textbook-" + "d"*32
+path=Path(os.environ["UPLOADS"]) / (book+"-upload.pdf")
+path.write_bytes(b"fixture")
+with Session(engine) as session:
+    session.add(User(uid=DEMO_USER_UID,username="seed",identifier=DEMO_USER_IDENTIFIER))
+    session.commit()
+    session.add(UserModelProvider(id="personal",user_uid=DEMO_USER_UID,provider_id="test",
+        secret_encrypted=SecretCipher("fixture-source").encrypt("fixture-credential")))
+    session.add(Textbook(textbook_id=book,source_id="s",title="迁移测试",
+        file_asset_url=str(path),download_url=str(path)))
+    session.commit()
+PY
+printf 'DATABASE_URL=%s\nKNOWLEDGE_BASE_UPLOAD_DIR=%s\n' "$TARGET_URL" "$SOURCE_UPLOADS" > "$FAKE_REPO/backend/.env"
+"$REPO_ROOT/deploy/bin/export-local-data" --repo-root "$FAKE_REPO" "$TMP_DIR/custom.tar"
+if TARGET_DATABASE_URL="$SOURCE_URL" ONETREE_MAINTENANCE_MODE=1 MODEL_SECRET_ENCRYPTION_KEY=fixture-target \
+   "$REPO_ROOT/deploy/bin/import-bundle" --first-import "$TMP_DIR/custom.tar" "$TARGET_UPLOADS" >"$TMP_DIR/wrong-key" 2>&1; then
+  echo 'accepted mismatched model credentials' >&2
+  exit 1
+fi
+grep -q 'ONETREE_SOURCE_MODEL_KEY' "$TMP_DIR/wrong-key"
+TARGET_DATABASE_URL="$SOURCE_URL" ONETREE_MAINTENANCE_MODE=1 MODEL_SECRET_ENCRYPTION_KEY=fixture-target \
+  ONETREE_SOURCE_MODEL_KEY=fixture-source "$REPO_ROOT/deploy/bin/import-bundle" --first-import "$TMP_DIR/custom.tar" "$TARGET_UPLOADS"
+DATABASE_URL="$SOURCE_URL" UPLOADS="$TARGET_UPLOADS" uv run --no-env-file python - <<'PY'
+import os
+from pathlib import Path
+from sqlmodel import Session, create_engine
+from app.core.crypto import SecretCipher
+from app.database import DEMO_USER_UID
+from app.models import Textbook, User, UserModelProvider
+
+with Session(create_engine(os.environ["DATABASE_URL"])) as session:
+    assert not session.get(User,DEMO_USER_UID).is_active
+    row=session.get(UserModelProvider,"personal")
+    assert SecretCipher("fixture-target").decrypt(row.secret_encrypted)=="fixture-credential"
+    book=session.get(Textbook,"textbook-"+"d"*32)
+    assert book.file_asset_url==book.download_url==book.textbook_id+"-upload.pdf"
+    path=Path(os.environ["UPLOADS"])/book.file_asset_url
+    assert path.read_bytes()==b"fixture"
+PY
+printf '%s\n' 'pre-0007 rollback, upload rebasing and first-import credential rotation passed'

@@ -20,21 +20,36 @@ def ensure_knowledge_gap_owner_fks(
     inspector = inspector or inspect(connection)
     if not inspector.has_table("user"):
         return False
-    missing = [
-        table
-        for table, (name, _) in OWNER_FKS.items()
-        if inspector.has_table(table)
-        and not any(fk["name"] == name for fk in inspector.get_foreign_keys(table))
-    ]
-    if not missing:
+    repairs = {}
+    for table, (name, action) in OWNER_FKS.items():
+        if not inspector.has_table(table):
+            continue
+        keys = [
+            key
+            for key in inspector.get_foreign_keys(table)
+            if key["constrained_columns"] == ["user_uid"]
+            and key["referred_table"] == "user"
+            and key["referred_columns"] == ["uid"]
+        ]
+        if (
+            len(keys) != 1
+            or keys[0]["name"] != name
+            or keys[0].get("options", {}).get("ondelete", "NO ACTION") != action
+        ):
+            repairs[table] = keys
+    if not repairs:
         return False
 
-    # Hold off account deletion and child writes between orphan cleanup and FK creation.
     connection.execute(
-        text(f'LOCK TABLE "user", {", ".join(missing)} IN SHARE ROW EXCLUSIVE MODE')
+        text(f'LOCK TABLE "user", {", ".join(repairs)} IN SHARE ROW EXCLUSIVE MODE')
     )
-    for table in missing:
+    for table, keys in repairs.items():
         name, delete_action = OWNER_FKS[table]
+        for key in keys:
+            constraint = connection.dialect.identifier_preparer.quote(key["name"])
+            connection.exec_driver_sql(
+                f"ALTER TABLE {table} DROP CONSTRAINT {constraint}"
+            )
         result = connection.execute(
             text(
                 f"DELETE FROM {table} AS child WHERE NOT EXISTS "

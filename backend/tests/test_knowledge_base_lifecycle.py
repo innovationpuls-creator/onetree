@@ -297,6 +297,7 @@ def test_unpublish_textbook_route_sets_unpublished_state_and_timestamp(
 
     response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-lifecycle/unpublish",
+        params={"expected_revision": 1},
         headers=headers,
     )
 
@@ -434,14 +435,17 @@ def test_delete_archives_published_and_unpublished_but_removes_unbound_draft(
 
     draft_response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-draft-delete",
+        params={"expected_revision": 0},
         headers=headers,
     )
     published_response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-published-delete",
+        params={"expected_revision": 1},
         headers=headers,
     )
     unpublished_response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-unpublished-delete",
+        params={"expected_revision": 1},
         headers=headers,
     )
 

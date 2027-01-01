@@ -111,6 +111,7 @@
 		grid-template-columns: auto minmax(0, 1fr);
 	}
 
+	/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 	.cn-review-list .cn-link {
 		grid-column: 2;
 		justify-self: start;
@@ -147,6 +148,7 @@
 	fill: var(--cn-link-line);
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .cn-map-edges path {
 	fill: none;
 	stroke: var(--cn-link-line);

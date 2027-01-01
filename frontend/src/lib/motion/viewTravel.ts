@@ -106,7 +106,7 @@ function begin(to: string, plan: TravelPlan): Travel {
 	previous?.settle();
 	// 渲染整张新页面的长帧是换页自己造成的：不算设备慢，不降档。
 	const endExpected = expectLongFrames();
-	let arrive = () => undefined as void;
+	let arrive: () => void = () => undefined;
 	const arrived = new Promise<void>((resolve) => {
 		arrive = resolve;
 	});

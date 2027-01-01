@@ -53,6 +53,7 @@ details[data-folding]::details-content {
 /* 关闭中的表面、对话框：从第一帧起就不挡身后的页面。 */
 [data-leaving],
 [data-leaving] * {
+	/* biome-ignore lint/complexity/noImportantStyles: 退出中的元素须阻止所有子元素接收交互 */
 	pointer-events: none !important;
 }
 

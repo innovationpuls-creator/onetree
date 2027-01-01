@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from typing import Literal
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Float, Table, inspect
+from sqlalchemy import Float, Table, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.reflection import Inspector
 from sqlmodel import SQLModel
@@ -15,6 +16,8 @@ import app.models  # noqa: F401  # Register all SQLModel tables before inspectio
 from migrations.custom_model_provider import ensure_custom_model_provider
 from migrations.knowledge_gap_owners import ensure_knowledge_gap_owner_fks
 from migrations.model_config_owner_fks import set_model_config_owner_delete_action
+
+_RUNTIME_TABLES = {"chaptergenerationlease", "textbookindexclaim"}
 
 SchemaState = Literal[
     "empty",
@@ -53,7 +56,7 @@ def _inspect_schema_state(engine: Engine, inspector: Inspector) -> SchemaState:
         return "empty"
     if _matches_historical_baseline(engine, inspector, table_names):
         return "baseline_unversioned"
-    if table_names != expected_tables:
+    if table_names not in (expected_tables, expected_tables - _RUNTIME_TABLES):
         return "legacy"
     if _matches_current_metadata(engine, inspector):
         return "current_unversioned"
@@ -89,11 +92,14 @@ def migrate_to_head(engine: Engine) -> None:
         command.upgrade(config, "head")
         return
     if state == "current_unversioned":
-        # The structural check matches FK columns but ignores their delete actions.
+        # Repair the known legacy FK actions before stamping.
         with engine.begin() as connection:
             set_model_config_owner_delete_action(connection, "CASCADE")
             ensure_custom_model_provider(connection)
             ensure_knowledge_gap_owner_fks(connection)
+            from migrations.runtime_state import upgrade_runtime_state
+
+            upgrade_runtime_state(connection)
         command.stamp(config, "head")
         return
     command.upgrade(config, "head")
@@ -167,22 +173,10 @@ def _table_matches_metadata(
     table: Table,
     missing_columns: frozenset[str] = frozenset(),
 ) -> bool:
-    actual_columns = {
-        column["name"]: column for column in inspector.get_columns(table_name)
-    }
-    expected_column_names = set(table.columns.keys()) - missing_columns
-    if set(actual_columns) != expected_column_names:
+    if table_name in _RUNTIME_TABLES and not inspector.has_table(table_name):
+        return True
+    if not _columns_match(engine, inspector, table_name, table, missing_columns):
         return False
-    for column in table.columns:
-        if column.name in missing_columns:
-            continue
-        actual = actual_columns[column.name]
-        if _type_signature(actual["type"], engine) != _type_signature(
-            column.type, engine
-        ):
-            return False
-        if bool(actual["nullable"]) != bool(column.nullable):
-            return False
 
     expected_primary_key = tuple(column.name for column in table.primary_key.columns)
     actual_primary_key = tuple(
@@ -214,6 +208,9 @@ def _table_matches_metadata(
     if actual_checks != expected_checks:
         return False
 
+    if not _expressions_match(inspector, table):
+        return False
+
     if not _foreign_keys_match(inspector, table_name, table):
         return False
 
@@ -227,6 +224,104 @@ def _table_matches_metadata(
         if not index.get("duplicates_constraint")
     }
     return actual_indexes == expected_indexes
+
+
+def _columns_match(engine, inspector, table_name, table, missing_columns):
+    actual_columns = {
+        column["name"]: column for column in inspector.get_columns(table_name)
+    }
+    # The pending 0020 migration adds this display-only column to older
+    # unversioned databases before stamping. Still check its type if present.
+    if table_name == "user" and "identifier_display" not in actual_columns:
+        missing_columns = missing_columns | {"identifier_display"}
+    expected_column_names = set(table.columns.keys()) - missing_columns
+    if set(actual_columns) != expected_column_names:
+        return False
+    for column in table.columns:
+        if column.name in missing_columns:
+            continue
+        actual = actual_columns[column.name]
+        if _type_signature(actual["type"], engine) != _type_signature(
+            column.type, engine
+        ):
+            return False
+        if bool(actual["nullable"]) != bool(column.nullable):
+            return False
+
+    return True
+
+
+def _expressions_match(inspector: Inspector, table: Table) -> bool:
+    """Compare expressions in PostgreSQL's own canonical syntax, including casts."""
+    checks = {
+        c.name: str(c.sqltext)
+        for c in table.constraints
+        if c.__class__.__name__ == "CheckConstraint"
+    }
+    partial = {
+        i.name: str(i.dialect_options["postgresql"]["where"])
+        for i in table.indexes
+        if i.dialect_options["postgresql"]["where"] is not None
+    }
+    computed = {
+        c.name: str(c.computed.sqltext) for c in table.columns if c.computed is not None
+    }
+    if not (checks or partial or computed):
+        return True
+    connection = inspector.bind
+    probe = "verify_" + uuid4().hex
+    quote = connection.dialect.identifier_preparer.quote
+    columns = [
+        f"{quote(c.name)} {c.type.compile(dialect=connection.dialect)}"
+        for c in table.columns
+    ]
+    expressions = {**checks, **partial, **computed}
+    # A temporary CHECK gives the same parse tree as a partial predicate.
+    for name, value in {**checks, **partial}.items():
+        columns.append(f"CONSTRAINT {quote(name)} CHECK ({value})")
+    for name, value in computed.items():
+        columns.append(
+            f"probe_{name} {table.c[name].type.compile(dialect=connection.dialect)}"
+            f" GENERATED ALWAYS AS ({value}) STORED"
+        )
+    connection.exec_driver_sql(
+        f"CREATE TEMP TABLE {probe} ({', '.join(columns)}) ON COMMIT DROP"
+    )
+    statement = text("""
+      SELECT conname, pg_get_expr(conbin, conrelid) FROM pg_constraint
+        WHERE conrelid = to_regclass(:rel) AND contype='c'
+      UNION ALL SELECT i.relname, pg_get_expr(x.indpred,x.indrelid)
+        FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid
+        WHERE x.indrelid=to_regclass(:rel) AND x.indpred IS NOT NULL
+      UNION ALL SELECT a.attname,pg_get_expr(d.adbin,d.adrelid)
+        FROM pg_attrdef d JOIN pg_attribute a
+        ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE d.adrelid=to_regclass(:rel) AND a.attgenerated <> ''
+    """)
+    expected = {
+        key.removeprefix("probe_"): value
+        for key, value in connection.execute(statement, {"rel": probe})
+    }
+    actual = dict(connection.execute(statement, {"rel": quote(table.name)}).all())
+    if expected.keys() != expressions.keys() or actual.keys() != expected.keys():
+        return False
+    if actual == expected:
+        return True
+    # pg_dump replays pg_get_expr. PostgreSQL may distribute an array
+    # cast over its elements during that parse. Replay only trusted metadata.
+    replay = "verify_" + uuid4().hex
+    definitions = [
+        f"CONSTRAINT {quote(name)} CHECK ({expected[name]})"
+        for name in {**checks, **partial}
+    ]
+    if not definitions:
+        return False
+    connection.exec_driver_sql(
+        f"CREATE TEMP TABLE {replay} (LIKE {probe}, {', '.join(definitions)}) "
+        "ON COMMIT DROP"
+    )
+    reparsed = dict(connection.execute(statement, {"rel": replay}).all())
+    return all(actual[k] in (v, reparsed.get(k)) for k, v in expected.items())
 
 
 def _foreign_keys_match(inspector: Inspector, table_name: str, table: Table) -> bool:
@@ -256,7 +351,30 @@ def _foreign_keys_match(inspector: Inspector, table_name: str, table: Table) -> 
         )
         if provider_key not in actual_foreign_keys:
             expected_foreign_keys.discard(provider_key)
-    return actual_foreign_keys == expected_foreign_keys
+    if actual_foreign_keys != expected_foreign_keys:
+        return False
+    # These historical exceptions are corrected before stamping, including 0016.
+    repairable = {
+        "knowledgegapfollow",
+        "knowledgegapnotice",
+        "user_model_provider",
+        "user_model_preferences",
+        "user_custom_model",
+        "user_model_usage_log",
+    }
+    for fk in inspector.get_foreign_keys(table_name):
+        if table_name in repairable and fk["constrained_columns"] == ["user_uid"]:
+            continue
+        expected = next(
+            c
+            for c in table.foreign_key_constraints
+            if list(c.column_keys) == fk["constrained_columns"]
+        )
+        if fk.get("options", {}).get("ondelete", "NO ACTION") != (
+            expected.ondelete or "NO ACTION"
+        ):
+            return False
+    return True
 
 
 def _type_signature(column_type: object, engine: Engine) -> tuple[object, ...]:

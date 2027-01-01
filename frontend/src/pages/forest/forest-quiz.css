@@ -312,6 +312,7 @@
 	border-block-start: 1px solid var(--ink-line);
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .forest-draft-actions p {
 	flex: 1 1 100%;
 	margin: var(--space-8) 0 0;

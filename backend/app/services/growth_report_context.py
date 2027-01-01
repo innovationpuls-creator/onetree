@@ -29,7 +29,7 @@ CATALOG_LIMIT = 30
 DETAIL_CHARS = 5000
 
 
-def compact(value: object, limit: int = DETAIL_CHARS) -> str:
+def compact(value: object, limit: int | None = DETAIL_CHARS) -> str:
     """Bound untrusted educational content; never include image data URLs."""
 
     def clean(item: object) -> object:
@@ -38,11 +38,23 @@ def compact(value: object, limit: int = DETAIL_CHARS) -> str:
         if isinstance(item, list):
             return [clean(v) for v in item[:30]]
         if isinstance(item, str):
-            return "[图片内容已省略]" if item.startswith("data:") else item[:2000]
+            return (
+                "[图片内容已省略]"
+                if item.startswith("data:")
+                else (
+                    item
+                    if limit is None or len(item) <= 2000
+                    else item[:1980] + "…[内容截取]"
+                )
+            )
         return item
 
     result = json.dumps(clean(value), ensure_ascii=False, default=str)
-    return result if len(result) <= limit else result[:limit] + "…[内容截取]"
+    return (
+        result
+        if limit is None or len(result) <= limit
+        else result[:limit] + "…[内容截取]"
+    )
 
 
 @dataclass
@@ -53,6 +65,9 @@ class ReportContext:
     evidence: dict[str, ReportEvidence] = field(default_factory=dict)
     tools: dict[str, tuple[str, object]] = field(default_factory=dict)
     courses: set[str] = field(default_factory=set)
+    quiz_scores: dict[str, tuple[int, int]] = field(default_factory=dict)
+    quiz_attempts: dict[str, int] = field(default_factory=dict)
+    graded_quizzes: set[str] = field(default_factory=set)
     unavailable: set[str] = field(default_factory=set)
     prerequisites: dict[str, object] = field(default_factory=dict)
     coverage: str = ""
@@ -119,6 +134,7 @@ def _add_quizzes(context: ReportContext, session: Session, uid: str) -> None:
             ChapterQuizAttempt.quiz_id,
             ChapterQuizAttempt.score,
             ChapterQuizAttempt.created_at,
+            ChapterQuizAttempt.attempt_id,
             func.count().over(partition_by=partition).label("attempt_count"),
             func.first_value(ChapterQuizAttempt.score)
             .over(partition_by=partition, order_by=first_order)
@@ -142,10 +158,12 @@ def _add_quizzes(context: ReportContext, session: Session, uid: str) -> None:
         )
         .join(ranked, ranked.c.quiz_id == ChapterQuiz.quiz_id)
         .where(ranked.c.latest_rank == 1)
-        .order_by(ranked.c.created_at.desc())
+        .order_by(ranked.c.created_at.desc(), ranked.c.attempt_id.desc())
         .limit(CATALOG_LIMIT)
     ).all()
     for quiz, count, first_score, latest_score, created_at in rows:
+        context.quiz_attempts[f"quiz:{quiz.quiz_id}"] = count
+        context.quiz_scores[f"quiz:{quiz.quiz_id}"] = (first_score, latest_score)
         course = context.evidence.get(f"path:{quiz.course_node_id}")
         title = course.title if course else quiz.course_node_id
         context.add(
@@ -307,6 +325,122 @@ def _add_weaknesses(context: ReportContext, session: Session, uid: str) -> None:
         )
 
 
+QUIZ_DETAIL_CHARS = 7500
+
+
+def _quiz_detail(
+    quiz: ChapterQuiz, attempts: list[ChapterQuizAttempt], cursor: str | None
+) -> tuple[str, bool]:
+    """Keep each answer and its matching feedback in a parseable preview."""
+    from app.services.forest_progress_service import attempt_is_for_current_questions
+
+    fields: dict[str, tuple[dict, str, int]] = {}
+
+    def field(name: str, value: object, size: int) -> dict:
+        view: dict = {}
+        raw = (
+            value
+            if isinstance(value, str) and not value.startswith("data:")
+            else compact(value, None)
+        )
+        fields[name] = (view, raw, size)
+        return view
+
+    questions = [q for q in quiz.questions[:3] if q.get("question_id")]
+    records = []
+    graded = False
+    for i, row in enumerate(attempts):
+        matches = attempt_is_for_current_questions(row, quiz)
+        record: dict = {
+            "score": row.score,
+            "created_at": row.created_at,
+            "current_version": matches,
+        }
+        records.append(record)
+        if not matches:
+            continue
+        grading = row.grading_result or {}
+        record["summary"] = field(f"s{i}", grading.get("summary", ""), 180)
+        record["answers"] = {}
+        record["feedback"] = []
+        grades = {
+            g.get("question_id"): g
+            for g in grading.get("question_results") or []
+            if isinstance(g, dict) and isinstance(g.get("question_id"), str)
+        }
+        for j, q in enumerate(questions):
+            qid = q["question_id"]
+            answer = (row.answers or {}).get(qid)
+            record["answers"][qid] = field(f"a{i}q{j}", answer, 165)
+            if qid not in grades:
+                continue
+            grade = grades[qid]
+            score, feedback = grade.get("score"), grade.get("feedback", "")
+            record["feedback"].append(
+                {
+                    "question_id": qid,
+                    "score": score,
+                    "feedback": field(f"g{i}q{j}", feedback, 140),
+                }
+            )
+            if (
+                answer
+                and q.get("prompt")
+                and type(score) in (float, int)
+                and score > 0
+                and isinstance(feedback, str)
+                and feedback.strip()
+            ):
+                graded = True
+    preview = {
+        "attempts": records,
+        "questions": [
+            {"id": q["question_id"], "prompt": field(f"p{j}", q.get("prompt", ""), 300)}
+            for j, q in enumerate(questions)
+        ]
+        if any(r["current_version"] for r in records)
+        else [],
+        "note": "仅 current_version 为真时匹配题目。用 next_cursor 续读。",
+    }
+
+    return _render_quiz_detail(preview, fields, cursor), graded and cursor is None
+
+
+def _render_quiz_detail(
+    preview: dict, fields: dict[str, tuple[dict, str, int]], cursor: str | None
+) -> str:
+    def encode(value: dict) -> str:
+        return json.dumps(value, default=str, ensure_ascii=False, separators=(",", ":"))
+
+    def excerpt(key: str, raw: str, start: int, size: int) -> dict:
+        end = start + size
+        more = end < len(raw)
+        return {
+            "text": raw[start:end],
+            "truncated": more,
+            "next_offset": end if more else None,
+            "next_cursor": f"{key}.{end}" if more else None,
+        }
+
+    if cursor is not None:
+        key, _, offset = cursor.partition(".")
+        if key not in fields or not offset.isascii() or not offset.isdecimal():
+            raise ValueError("无效的测验续读位置")
+        raw = fields[key][1]
+        if not 0 < int(offset) < len(raw):
+            raise ValueError("测验续读位置已失效")
+        # 1000 code points also fit if all are JSON-escaped control characters.
+        return encode(excerpt(key, raw, int(offset), 1000))
+
+    for divisor in (1, 2, 4, 8, 16):
+        for key, (view, raw, limit) in fields.items():
+            view.update(excerpt(key, raw, 0, limit // divisor))
+        result = encode(preview)
+        if len(result) <= QUIZ_DETAIL_CHARS:
+            return result
+    raise ValueError("测验标识过长，无法提供完整证据结构")
+
+
 def read_report_evidence(
     session: Session, uid: str, context: ReportContext, request: EvidenceRequest
 ) -> str:
@@ -320,34 +454,29 @@ def read_report_evidence(
                 ChapterQuizAttempt.user_uid == uid,
                 ChapterQuizAttempt.quiz_id == payload.quiz_id,
             )
-            .order_by(ChapterQuizAttempt.created_at.desc())
+            .order_by(
+                ChapterQuizAttempt.created_at.desc(),
+                ChapterQuizAttempt.attempt_id.desc(),
+            )
             .limit(3)
         ).all()
-        return compact(
-            {
-                "questions": payload.questions,
-                "attempts": [
-                    {
-                        "score": row.score,
-                        "answers": row.answers,
-                        "grading_result": row.grading_result,
-                        "created_at": row.created_at,
-                    }
-                    for row in rows
-                ],
-                "note": "题目可能重新生成；勿将最新题目强配旧答案。",
-            }
-        )
+        text, graded = _quiz_detail(payload, list(rows), request.cursor)
+        if graded:
+            context.graded_quizzes.add(request.evidence_id)
+        return text
+    if request.cursor is not None:
+        raise ValueError("只有测验详情支持续读")
     if tool == "read_chapter" and isinstance(payload, tuple):
         outline, section = payload
         section_id = section["section_id"]
-        markdowns = outline.outline_data.get("section_markdowns", {})
+        from app.services.course_knowledge_service import published_section
+
+        source, resource = published_section(outline.outline_data, section_id)
         return compact(
             {
                 "section": section,
-                "resource": markdowns.get(section_id)
-                if isinstance(markdowns, dict)
-                else None,
+                "source": source,
+                "resource": resource,
             }
         )
     if tool == "read_textbook" and isinstance(payload, dict):

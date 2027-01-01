@@ -15,6 +15,7 @@ from app.models import ChapterQuiz, ChapterQuizAttempt
 from app.orchestration.agents.course_resources import markdown as markdown_mod
 from app.report_schemas import EvidenceRequest, ReportNarrative
 from app.services.course_knowledge_service import get_user_course_knowledge_outline
+from app.services.course_knowledge_service import published_markdown as _markdown_of
 from app.services.forest_progress_service import (
     attempt_is_for_current_questions,
 )
@@ -66,16 +67,6 @@ def _children(outline: dict, chapter_id: str) -> list[dict]:
         for s in rows
         if isinstance(s, dict) and _clean(s.get("parent_section_id")) == chapter_id
     ]
-
-
-def _markdown_of(outline: dict, section_id: str) -> str:
-    # 以学生看到的拼装结果为准；旧数据里 section_markdowns 可能是没拼装完的新一版。
-    for key in ("section_composed_markdowns", "section_markdowns"):
-        bucket = outline.get(key)
-        item = bucket.get(section_id) if isinstance(bucket, dict) else None
-        if isinstance(item, dict) and _clean(item.get("markdown")):
-            return _clean(item["markdown"])
-    return ""
 
 
 _FENCED_BLOCK = re.compile(
@@ -235,15 +226,19 @@ def report_context(session: Session, uid: str) -> dict:
     }
 
 
-def report_evidence(session: Session, uid: str, tool: str, evidence_id: str) -> dict:
+def report_evidence(
+    session: Session, uid: str, tool: str, evidence_id: str, cursor: str | None = None
+) -> dict:
     context = build_report_context(session, uid)
     try:
-        request = EvidenceRequest(tool=tool, evidence_id=evidence_id)  # type: ignore[arg-type]
+        request = EvidenceRequest(tool=tool, evidence_id=evidence_id, cursor=cursor)  # type: ignore[arg-type]
         text = read_report_evidence(session, uid, context, request)
         if evidence_id in context.unavailable:
             raise ValueError("教材未发布或正文不可用")
     except ValueError as exc:
         return {"ok": False, "issue": str(exc)}
+    if cursor is not None:
+        return {"ok": True, "text": text, "detail_id": f"page:{cursor}:{evidence_id}"}
     return {"ok": True, "text": text}
 
 
@@ -255,7 +250,12 @@ def report_validate(
     try:
         parsed = ReportNarrative.model_validate(narrative)
         verified_details = {}
-        for evidence_id, original_text in details.items():
+        for key, original_text in details.items():
+            evidence_id, cursor = key, None
+            if key.startswith("page:"):
+                cursor, _, evidence_id = key[5:].partition(":")
+                if evidence_id not in details or not evidence_id.startswith("quiz:"):
+                    raise ValueError("续读缺少对应的测验详情")
             entry = context.tools.get(evidence_id)
             if entry is None:
                 raise ValueError("报告引用的证据已不可用")
@@ -263,11 +263,11 @@ def report_validate(
                 session,
                 uid,
                 context,
-                EvidenceRequest(tool=entry[0], evidence_id=evidence_id),
+                EvidenceRequest(tool=entry[0], evidence_id=evidence_id, cursor=cursor),
             )
             if evidence_id in context.unavailable or current_text != original_text:
                 raise ValueError("报告引用的证据已更新或不可用，请重新读取")
-            verified_details[evidence_id] = current_text
+            verified_details[key] = current_text
         validate_narrative(parsed, context, set(verified_details))
         facts = (
             context.summary()

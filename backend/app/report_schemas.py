@@ -62,6 +62,7 @@ class ReportError(BaseModel):
 class EvidenceRequest(BaseModel):
     tool: Literal["read_quiz", "read_chapter", "read_textbook"]
     evidence_id: str
+    cursor: str | None = Field(default=None, max_length=48)
 
 
 class EvidenceSelection(BaseModel):

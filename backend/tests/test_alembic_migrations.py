@@ -91,7 +91,7 @@ def test_empty_schema_upgrades_to_alembic_head(tmp_path: Path) -> None:
     assert table_names == set(SQLModel.metadata.tables) | {"alembic_version"}
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0019_model_provider_fk"
+        assert revision.scalar_one() == "0020_runtime_state"
         column = connection.execute(
             text(
                 "SELECT is_nullable, column_default "
@@ -124,7 +124,7 @@ def test_alembic_prefers_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0019_model_provider_fk"
+        assert revision.scalar_one() == "0020_runtime_state"
 
 
 def test_programmatic_alembic_config_precedes_database_url_environment(
@@ -146,7 +146,7 @@ def test_programmatic_alembic_config_precedes_database_url_environment(
     engine = create_engine(database_url)
     with engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version"))
-        assert revision.scalar_one() == "0019_model_provider_fk"
+        assert revision.scalar_one() == "0020_runtime_state"
 
 
 def test_ingestion_job_lease_migration_preserves_existing_job(
@@ -688,3 +688,77 @@ def test_previous_current_unversioned_schema_upgrades(tmp_path: Path) -> None:
     assert {c["name"] for c in inspect(engine).get_columns("cultivationprogram")} >= {
         "draft_courses"
     }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        """DROP INDEX uq_kb_ingestion_active_textbook_type;
+       CREATE UNIQUE INDEX uq_kb_ingestion_active_textbook_type
+       ON knowledgebaseingestionjob (textbook_id,job_type) WHERE status='failed'""",
+        """ALTER TABLE textbook DROP CONSTRAINT ck_textbook_ingestion_status,
+       ADD CONSTRAINT ck_textbook_ingestion_status CHECK (true)""",
+    ],
+)
+def test_semantic_schema_drift_prevents_stamp(tmp_path, change):
+    from app.migration_state import inspect_schema_state, migrate_to_head
+
+    engine = create_engine(postgresql_test_url(tmp_path, "semantic-drift"))
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(change)
+    assert inspect_schema_state(engine) == "legacy"
+    with pytest.raises(RuntimeError, match="legacy"):
+        migrate_to_head(engine)
+    assert not inspect(engine).has_table("alembic_version")
+
+
+def test_identifier_collision_aborts_upgrade_without_merging(tmp_path):
+    from app.migration_state import migrate_to_head
+
+    engine = create_engine(postgresql_test_url(tmp_path, "account-drift"))
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            [
+                User(uid=str(i), username="用户", identifier=identifier)
+                for i, identifier in enumerate(["A@Example.test", "A@example.test"])
+            ]
+        )
+        session.commit()
+    with pytest.raises(RuntimeError, match="重复"):
+        migrate_to_head(engine)
+    with engine.connect() as connection:
+        assert connection.scalar(text('SELECT count(*) FROM "user"')) == 2
+    assert not inspect(engine).has_table("alembic_version")
+
+
+@pytest.mark.parametrize("versioned", [True, False])
+def test_preserve_display_on_identifier_upgrade_and_restore_on_downgrade(
+    tmp_path, versioned
+):
+    from alembic import command
+
+    from app.migration_state import _alembic_config, migrate_to_head
+
+    engine = create_engine(postgresql_test_url(tmp_path, "identifier-display"))
+    config = _alembic_config(engine)
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        session.add(User(uid="old", username="A", identifier="A@Example.COM"))
+        session.commit()
+    command.downgrade(config, "0019_model_provider_fk")
+    if not versioned:
+        with engine.begin() as db:
+            db.exec_driver_sql("DROP TABLE alembic_version")
+    migrate_to_head(engine)
+    with Session(engine) as session:
+        user = session.get(User, "old")
+        assert user.identifier == "A@example.com"
+        assert user.display_identifier == "A@Example.COM"
+    command.downgrade(config, "0019_model_provider_fk")
+    with engine.connect() as db:
+        assert db.scalar(text('SELECT identifier FROM "user"')) == "A@Example.COM"
+        assert "identifier_display" not in {
+            c["name"] for c in inspect(db).get_columns("user")
+        }

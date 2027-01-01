@@ -9,9 +9,11 @@ import { AuthProvider, useAuth } from "../AuthContext";
 
 const KEY = "mutiagent-auth";
 let signOut = () => {};
+let signIn: ReturnType<typeof useAuth>["login"] = () => {};
 
 function Probe() {
-	const { user, token, logout } = useAuth();
+	const { user, token, logout, login } = useAuth();
+	signIn = login;
 	signOut = logout;
 	return <p>{user ? `${user.uid} ${token} ${user.username}` : "未登录"}</p>;
 }
@@ -211,4 +213,32 @@ it("卸载时移除 storage 事件监听", () => {
 	fireStorage(KEY, null, localStorage);
 	expect(previousSignal.aborted).toBe(false);
 	expect(clearSpy).not.toHaveBeenCalled();
+});
+
+it("clears the active session even when storage refuses removal", () => {
+	const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+	vi.spyOn(localStorage, "removeItem").mockImplementation(() => {
+		throw new Error("blocked");
+	});
+	act(() => signOut());
+	expect(screen.getByText("未登录")).toBeTruthy();
+	expect(alert).toHaveBeenCalled();
+});
+
+it("keeps a consistent in-memory login when storage refuses writes", () => {
+	const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+	const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+	vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+		throw new Error("blocked");
+	});
+	act(() =>
+		signIn({
+			user: { ...saved.user, uid: "other" },
+			access_token: "new",
+			token_type: "bearer",
+			authType: "password",
+		}),
+	);
+	expect(screen.getByText(/^other new /)).toBeTruthy();
+	expect(alert).toHaveBeenCalled();
 });

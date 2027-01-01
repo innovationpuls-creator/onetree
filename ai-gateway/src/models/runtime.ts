@@ -167,13 +167,13 @@ export class ModelRuntime {
 		const { entry, resolved } = await this.resolve(userUid, scene);
 		const attempts: Attempt[] = [];
 		const hasFallback = resolved.targets.length > 1;
-		let lastError = "没有可用的模型";
+
 		for (const ref of resolved.targets) {
 			const provider = entry.config.providers.find((p) => p.provider_id === ref.provider_id);
 			const model = entry.models.getModel(ref.provider_id, ref.model_id);
 			if (!model) {
 				attempts.push({ ref, ok: false, error: "模型不存在", error_code: "MODEL_NOT_FOUND", latency_ms: 0 });
-				lastError = `模型 ${ref.model_id} 不存在`;
+
 				continue;
 			}
 			const opts = resolved.options;
@@ -220,12 +220,12 @@ export class ModelRuntime {
 				attempts.push({ ref, ok: true, latency_ms: latency });
 				return { message, used: ref, thinking_level: resolved.thinkingLevel, attempts };
 			}
-			attempts.push({ ref, ok: false, error: (message.errorMessage ?? "").slice(0, 200), error_code: failure.code, latency_ms: latency });
-			lastError = message.errorMessage ?? lastError;
+			attempts.push({ ref, ok: false, error: "模型调用失败", error_code: failure.code, latency_ms: latency });
+
 			if (failure.kind === "oauth") throw modelOAuthExpired(ref.provider_id);
-			if (failure.kind === "fatal") throw upstreamModelError(`模型调用失败：${lastError.slice(0, 200)}`);
+			if (failure.kind === "fatal") throw upstreamModelError("模型调用失败，请稍后重试。");
 		}
-		throw upstreamModelError(`所有候选模型均不可用：${lastError.slice(0, 200)}`);
+		throw upstreamModelError("所有候选模型均不可用，请检查模型配置后重试。");
 	}
 
 	/**
@@ -255,7 +255,7 @@ export class ModelRuntime {
 		const streamFn: AgentStreamHandle["streamFn"] = (_model, context, options) => {
 			const outer = createAssistantMessageEventStream();
 			void (async () => {
-				let lastError = "没有可用的模型";
+
 				for (const [index, candidate] of usable.entries()) {
 					const provider = entry.config.providers.find((p) => p.provider_id === candidate.ref.provider_id);
 					const opts = resolved.options;
@@ -277,7 +277,7 @@ export class ModelRuntime {
 					if (startsWithError) {
 						finalMessage = await source.result();
 						failure = classifyFailure(finalMessage.errorMessage ?? "", provider);
-						lastError = finalMessage.errorMessage ?? lastError;
+
 					}
 					const canFallBack = failure?.kind === "fallback" && index < usable.length - 1;
 					if (startsWithError && canFallBack) {
@@ -299,27 +299,27 @@ export class ModelRuntime {
 						? {
 								...finalFailure,
 								provider: candidate.ref.provider_id,
-								message: finalMessage.errorMessage ?? "",
+								message: "模型调用失败",
 							}
 						: undefined;
 					outer.end(finalMessage);
 					return;
 				}
-				handle.lastFailure = { kind: "fallback", code: "ALL_CANDIDATES_FAILED", provider: "", message: lastError };
+				handle.lastFailure = { kind: "fallback", code: "ALL_CANDIDATES_FAILED", provider: "", message: "所有候选模型均不可用" };
 				outer.push({ type: "error", name: "all_candidates_failed" } as never);
 				outer.end({
 					role: "assistant",
 					content: [],
 					stopReason: "error",
-					errorMessage: `所有候选模型均不可用：${lastError.slice(0, 200)}`,
+					errorMessage: "所有候选模型均不可用，请检查模型配置后重试。",
 				} as unknown as AssistantMessage);
-			})().catch((error: unknown) => {
+			})().catch(() => {
 				outer.push({ type: "error", name: "stream_failed" } as never);
 				outer.end({
 					role: "assistant",
 					content: [],
 					stopReason: "error",
-					errorMessage: error instanceof Error ? error.message : String(error),
+					errorMessage: "模型调用失败，请稍后重试。",
 				} as unknown as AssistantMessage);
 			});
 			return outer;

@@ -186,7 +186,7 @@ function gradedBrief(material: ForestMaterial, focusId: string | null, shelf: Im
 }
 
 /** Not yet submitted: only the question the student is on and their current draft answer. */
-function draftBrief(context: Dict, shelf: ImageShelf, allowClientGrade: boolean): BriefLine[] {
+function draftBrief(context: Dict, shelf: ImageShelf): BriefLine[] {
 	const q = asDict(context.question);
 	const lines: BriefLine[] = ["学生当前查看的题目（尚未提交判分）："];
 	if (Object.keys(q).length) {
@@ -195,8 +195,6 @@ function draftBrief(context: Dict, shelf: ImageShelf, allowClientGrade: boolean)
 	} else {
 		lines.push("学生尚未选中题目。");
 	}
-	// Without a server record (no quiz id), a client-supplied grading result is all there is.
-	if (allowClientGrade && context.grading_result) lines.push({ label: "客户端提供的判题结果：", value: JSON.stringify(withoutDataUrls(context.grading_result)), kind: "summary" });
 	return lines;
 }
 
@@ -206,7 +204,7 @@ export function buildForestBrief(material: ForestMaterial, body: ForestAiBody): 
 	const shelf = new ImageShelf();
 	const chat = body.image_attachment ? shelf.add(body.image_attachment, "学生本次提问附带的图片") : "";
 	const focusId = text(context.question_id) || text(asDict(context.question).question_id) || null;
-	const quiz = material.submitted && material.attempt ? gradedBrief(material, focusId, shelf) : draftBrief(context, shelf, !body.quiz_id);
+	const quiz = body.quiz_id && material.submitted && material.attempt ? gradedBrief(material, focusId, shelf) : draftBrief(context, shelf);
 	const lines: BriefLine[] = [{ label: "章节：", value: material.chapter_title }, ...quiz];
 	if (chat) lines.push(`学生本次提问附带了一张图片，见${chat}。`);
 	return fitBrief(lines, shelf.urls);
@@ -270,8 +268,8 @@ export async function streamForestAi(input: {
 	const { body } = input;
 	const context = asDict(body.active_question_context);
 	const material = await input.backend.getForestMaterial(input.userUid, body.course_node_id, body.chapter_id, body.quiz_id, text(context.attempt_id) || undefined);
-	// Server truth when a quiz id is known; otherwise fall back to the client-provided grading result.
-	const submitted = body.quiz_id ? material.submitted : Boolean(context.grading_result);
+	// Only a server-confirmed attempt for a specified quiz can enable review.
+	const submitted = Boolean(body.quiz_id && material.submitted);
 	const brief = buildForestBrief(material, body);
 	const handle = await input.runtime.agentStream(input.userUid, brief.images.length ? "quiz_vision" : "course_resources");
 

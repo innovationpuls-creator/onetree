@@ -176,7 +176,10 @@ def test_generate_or_read_quiz_reuses_ready_quiz(tmp_path: Path) -> None:
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -203,7 +206,10 @@ def test_submit_quiz_attempt_passes_and_opens_next_chapter(tmp_path: Path) -> No
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -257,7 +263,10 @@ def test_generate_forest_quiz_api_persists_questions(tmp_path: Path) -> None:
                 "question_id": "q1",
                 "type": "single_choice",
                 "prompt": "题目",
-                "options": [],
+                "options": [
+                    {"option_id": "A", "text": "甲"},
+                    {"option_id": "B", "text": "乙"},
+                ],
                 "points": 100,
             }
         ]
@@ -286,7 +295,10 @@ def test_generate_forest_quiz_api_reuses_ready_quiz_without_llm(tmp_path: Path) 
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -322,7 +334,10 @@ def test_submit_forest_quiz_attempt_api_opens_next_chapter(tmp_path: Path) -> No
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -496,7 +511,10 @@ def test_weakness_name_resolution(tmp_path: Path) -> None:
                 "question_id": "q1",
                 "type": "single_choice",
                 "prompt": "问题 1",
-                "options": [],
+                "options": [
+                    {"option_id": "A", "text": "甲"},
+                    {"option_id": "B", "text": "乙"},
+                ],
                 "points": 50,
                 "knowledge_point_ids": ["功能边界"],
             },
@@ -504,7 +522,10 @@ def test_weakness_name_resolution(tmp_path: Path) -> None:
                 "question_id": "q2",
                 "type": "single_choice",
                 "prompt": "问题 2",
-                "options": [],
+                "options": [
+                    {"option_id": "A", "text": "甲"},
+                    {"option_id": "B", "text": "乙"},
+                ],
                 "points": 50,
                 "knowledge_point_ids": ["kp_lp_1"],
             },
@@ -551,7 +572,10 @@ def test_submit_forest_quiz_attempt_stream_api_done_data(tmp_path: Path) -> None
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -598,7 +622,10 @@ def test_submit_forest_quiz_attempt_stream_api_returns_error_event(
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -641,7 +668,10 @@ def test_submit_forest_quiz_attempt_stream_api_done_data_next_course(
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题目",
-            "options": [],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "points": 100,
         }
     ]
@@ -725,7 +755,10 @@ def test_generation_rejects_subsection_change_during_model_call(tmp_path: Path) 
                 "question_id": "q1",
                 "type": "single_choice",
                 "prompt": "题目",
-                "options": [],
+                "options": [
+                    {"option_id": "A", "text": "甲"},
+                    {"option_id": "B", "text": "乙"},
+                ],
                 "points": 100,
             }
         ]

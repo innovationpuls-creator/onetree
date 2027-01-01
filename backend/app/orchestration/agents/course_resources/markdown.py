@@ -6,7 +6,6 @@ import re
 
 from sqlmodel import Session
 
-from app.database import get_engine
 from app.orchestration.agents.course_resources.briefs import (
     _generated_markdown_animation_briefs,
     _generated_markdown_video_briefs,
@@ -622,21 +621,22 @@ def _markdown_expansion_input(
     return query
 
 
-def _score_generated_resources(user_id: str, outline: dict) -> None:
+def _score_generated_resources(
+    quality_session: Session, user_id: str, outline: dict
+) -> None:
     from app.models import UserProfile
     from app.services.resource_quality_service import score_course_resources
 
-    with Session(get_engine()) as quality_session:
-        profile_row = quality_session.get(UserProfile, user_id)
-        profile_data = (
-            profile_row.profile_data
-            if profile_row and isinstance(profile_row.profile_data, dict)
-            else None
-        )
-        score_course_resources(
-            quality_session,
-            user_id,
-            outline.get("course_id", ""),
-            outline,
-            profile_data,
-        )
+    profile_row = quality_session.get(UserProfile, user_id)
+    profile_data = (
+        profile_row.profile_data
+        if profile_row and isinstance(profile_row.profile_data, dict)
+        else None
+    )
+    score_course_resources(
+        quality_session,
+        user_id,
+        outline.get("course_id", ""),
+        outline,
+        profile_data,
+    )

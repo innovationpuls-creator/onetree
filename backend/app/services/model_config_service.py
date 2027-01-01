@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.core.crypto import SecretCipher, mask_secret
+from app.core.crypto import SecretCipher, SecretDecryptError, mask_secret
 from app.model_config_schemas import (
     ADMIN_ONLY_SCENES,
     TOOL_SCENES,
@@ -87,9 +87,17 @@ def _oauth_status(row: UserModelProvider) -> str | None:
 
 def provider_view(row: UserModelProvider, cipher: SecretCipher) -> ProviderView:
     secret_mask: str | None = None
-    if row.auth_type == "api_key" and row.secret_encrypted:
-        secret_mask = mask_secret(cipher.decrypt(row.secret_encrypted))
-    headers = {name: "••••" for name in _decrypt_headers(row, cipher)}
+    readable = True
+    try:
+        if row.secret_encrypted:
+            secret = cipher.decrypt(row.secret_encrypted)
+            if row.auth_type == "api_key":
+                secret_mask = mask_secret(secret)
+        headers = {name: "••••" for name in _decrypt_headers(row, cipher)}
+    except SecretDecryptError:
+        readable = False
+        headers = {}
+        secret_mask = "凭据不可读，请重新配置"
     return ProviderView(
         provider_id=row.provider_id,
         display_name=row.display_name,
@@ -98,12 +106,12 @@ def provider_view(row: UserModelProvider, cipher: SecretCipher) -> ProviderView:
         base_url=row.base_url,
         headers=headers,
         auth_type=row.auth_type,  # type: ignore[arg-type]
-        has_secret=bool(row.secret_encrypted),
+        has_secret=readable and bool(row.secret_encrypted),
         secret_mask=secret_mask,
-        oauth_status=_oauth_status(row),  # type: ignore[arg-type]
+        oauth_status=_oauth_status(row) if readable else None,  # type: ignore[arg-type]
         oauth_expires_at=row.oauth_expires_at,
         oauth_account_label=row.oauth_account_label,
-        enabled=row.enabled,
+        enabled=readable and row.enabled,
         updated_at=row.updated_at,
     )
 
@@ -175,6 +183,8 @@ def upsert_provider(
             id=_new_id(), user_uid=user_uid, provider_id=provider_id
         )
     row.display_name = payload.display_name or row.display_name or provider_id
+    if not payload.enabled:
+        _require_unbound(session, user_uid, provider_id)
     row.is_builtin = payload.is_builtin
     row.protocol = payload.protocol or ""
     row.base_url = (payload.base_url or "").strip()
@@ -185,7 +195,7 @@ def upsert_provider(
         row.oauth_expires_at = None
         row.oauth_account_label = None
     row.auth_type = payload.auth_type
-    if payload.headers is not None:
+    if payload.is_builtin or payload.headers is not None:
         row.headers_encrypted = (
             cipher.encrypt(json.dumps(payload.headers, ensure_ascii=False))
             if payload.headers
@@ -202,10 +212,33 @@ def upsert_provider(
     return row
 
 
+def _require_unbound(
+    session: Session, uid: str, provider_id: str, model_id: str | None = None
+) -> None:
+    preferences = _preferences_view(
+        session.get(
+            UserModelPreferences, uid, with_for_update=True, populate_existing=True
+        )
+    )
+    refs = [preferences.default_model_ref, preferences.default_vision_model_ref]
+    for binding in preferences.slot_bindings.values():
+        refs.extend([binding.model_ref, *binding.fallback_chain])
+    if any(
+        ref
+        and ref.provider_id == provider_id
+        and (model_id is None or ref.model_id == model_id)
+        for ref in refs
+    ):
+        raise ModelConfigError(
+            409, "请先替换默认模型或场景绑定中的引用，再停用或删除。"
+        )
+
+
 def delete_provider(session: Session, user_uid: str, provider_id: str) -> bool:
     row = _get_provider(session, user_uid, provider_id, for_update=True)
     if row is None:
         return False
+    _require_unbound(session, user_uid, provider_id)
     for model in session.exec(
         select(UserCustomModel).where(
             UserCustomModel.user_uid == user_uid,
@@ -261,6 +294,8 @@ def upsert_custom_model(
             provider_id=payload.provider_id,
             model_id=payload.model_id,
         )
+    if not payload.enabled:
+        _require_unbound(session, user_uid, payload.provider_id, payload.model_id)
     row.display_name = payload.display_name or payload.model_id
     row.context_window = payload.context_window
     row.max_tokens = payload.max_tokens
@@ -285,6 +320,7 @@ def delete_custom_model(session: Session, user_uid: str, model_row_id: str) -> b
     ).first()
     if row is None:
         return False
+    _require_unbound(session, user_uid, row.provider_id, row.model_id)
     session.delete(row)
     session.commit()
     return True
@@ -368,6 +404,14 @@ def _resolve_capabilities(
                 UserCustomModel.model_id == ref.model_id,
             )
         ).first()
+        provider = _get_provider(session, user_uid, ref.provider_id)
+        if (
+            provider is not None
+            and not provider.enabled
+            or row is not None
+            and not row.enabled
+        ):
+            raise ModelConfigError(422, "引用的服务或模型已停用")
         if row is not None:
             resolved[_capability_key(ref)] = {
                 "vision": row.supports_vision,
@@ -423,9 +467,9 @@ def validate_preferences(
 def save_preferences(
     session: Session, user_uid: str, payload: PreferencesPayload
 ) -> UserModelPreferences:
-    row = session.get(UserModelPreferences, user_uid) or UserModelPreferences(
-        user_uid=user_uid
-    )
+    row = session.get(
+        UserModelPreferences, user_uid, with_for_update=True, populate_existing=True
+    ) or UserModelPreferences(user_uid=user_uid)
     row.config_mode = payload.config_mode
     row.default_model_ref = (
         payload.default_model_ref.model_dump() if payload.default_model_ref else None
@@ -475,8 +519,15 @@ def apply_quick_switch(
             updated.slot_bindings[
                 "chat_profile"
             ].thinking_level = payload.thinking_level
+    uid = user.uid
     validate_preferences(session, user, updated, gateway)
-    return save_preferences(session, user.uid, updated)
+    # Validation may close the session for a remote capability lookup.
+    current_row = session.get(
+        UserModelPreferences, uid, with_for_update=True, populate_existing=True
+    )
+    if _preferences_view(current_row) != current:
+        raise ModelConfigError(409, "偏好已在其他窗口更新，请刷新后重试。")
+    return save_preferences(session, uid, updated)
 
 
 # -------------------------------------------------------------------- usage
@@ -558,31 +609,34 @@ def runtime_config(
             # Old overrides were never applied by the gateway. Do not silently use
             # credentials against a different endpoint until the user clears them.
             continue
-        entry: dict[str, Any] = {
-            "provider_id": row.provider_id,
-            "display_name": row.display_name,
-            "is_builtin": row.is_builtin,
-            "protocol": row.protocol,
-            "base_url": row.base_url,
-            "headers": _decrypt_headers(row, cipher),
-            "auth_type": row.auth_type,
-            "enabled": row.enabled,
-            "api_key": None,
-            "oauth_credential": None,
-            "oauth_refresh_fingerprint": None,
-            "oauth_expires_at": row.oauth_expires_at,
-        }
-        if row.secret_encrypted:
-            secret = cipher.decrypt(row.secret_encrypted)
-            if row.auth_type == "oauth":
-                entry["oauth_credential"] = json.loads(secret)
-                entry["oauth_refresh_fingerprint"] = fingerprint(
-                    cipher.decrypt(row.oauth_refresh_encrypted)
-                    if row.oauth_refresh_encrypted
-                    else None
-                )
-            else:
-                entry["api_key"] = secret
+        try:
+            entry: dict[str, Any] = {
+                "provider_id": row.provider_id,
+                "display_name": row.display_name,
+                "is_builtin": row.is_builtin,
+                "protocol": row.protocol,
+                "base_url": row.base_url,
+                "headers": _decrypt_headers(row, cipher),
+                "auth_type": row.auth_type,
+                "enabled": row.enabled,
+                "api_key": None,
+                "oauth_credential": None,
+                "oauth_refresh_fingerprint": None,
+                "oauth_expires_at": row.oauth_expires_at,
+            }
+            if row.secret_encrypted:
+                secret = cipher.decrypt(row.secret_encrypted)
+                if row.auth_type == "oauth":
+                    entry["oauth_credential"] = json.loads(secret)
+                    entry["oauth_refresh_fingerprint"] = fingerprint(
+                        cipher.decrypt(row.oauth_refresh_encrypted)
+                        if row.oauth_refresh_encrypted
+                        else None
+                    )
+                else:
+                    entry["api_key"] = secret
+        except SecretDecryptError:
+            continue
         providers.append(entry)
     models = session.exec(
         select(UserCustomModel).where(UserCustomModel.user_uid == user_uid)

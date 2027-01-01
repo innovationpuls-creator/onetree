@@ -43,8 +43,10 @@
 		padding-block-end: calc(var(--space-80) + env(safe-area-inset-bottom));
 	}
 	.student-ai-shell {
-		padding: var(--space-16) var(--space-16)
-			calc(var(--space-96) + env(safe-area-inset-bottom)) !important;
+		--student-overlay-padding: var(--space-16) var(--space-16)
+			calc(var(--space-96) + env(safe-area-inset-bottom));
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
+		padding: var(--student-overlay-padding) !important;
 	}
 	.student-ai-shell [data-testid="global-ai-widget-frame"] {
 		max-inline-size: 100%;
@@ -83,7 +85,9 @@
 		padding-block-start: var(--space-32);
 	}
 	.student-ai-shell[data-widget-state="WIDGET"] {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
 		inset: var(--space-16) var(--space-80) auto auto !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
 		padding: 0 !important;
 		inline-size: var(--space-48);
 		block-size: var(--space-48);
@@ -91,15 +95,19 @@
 	/* 769 起顶栏两侧留 40（与 Navbar 的断点一致），头像 44 宽：AI 角色让在头像左边 12 处，不再和头像挤在一起 */
 	@media (min-width: 769px) {
 		.student-ai-shell[data-widget-state="WIDGET"] {
-			inset-inline-end: calc(
+			--student-widget-end: calc(
 				var(--space-40) +
 				var(--space-44) +
 				var(--space-12)
-			) !important;
+			);
+			/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
+			inset-inline-end: var(--student-widget-end) !important;
 		}
 	}
 	.student-ai-shell[data-widget-state="WIDGET"] .card {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
 		inline-size: var(--space-48) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
 		block-size: var(--space-48) !important;
 		border-radius: var(--radius-md);
 	}
@@ -111,11 +119,13 @@
 
 @media (max-width: 1023px) {
 	.student-ai-shell:not([data-widget-state="WIDGET"]) {
-		padding-block-end: calc(
+		--student-panel-bottom: calc(
 			var(--student-keyboard-inset, 0px) +
 			var(--student-bottom-nav-height) +
 			var(--space-16)
-		) !important;
+		);
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖组件内联定位，保持窄屏浮层和安全区布局 */
+		padding-block-end: var(--student-panel-bottom) !important;
 	}
 	.student-ai-shell:not([data-widget-state="WIDGET"]) .card {
 		max-block-size: calc(

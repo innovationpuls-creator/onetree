@@ -82,7 +82,6 @@ export function ChatComposer({
 	onStop,
 	onOpenCanvas,
 }: ChatComposerProps) {
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 文字变化（含程序填入）后重算高度
 	useEffect(() => {
 		const input = inputRef.current;
 		if (!input) return;

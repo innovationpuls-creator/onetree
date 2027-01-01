@@ -87,6 +87,7 @@ class User(SQLModel, table=True):
     uid: str = Field(primary_key=True)
     username: str = Field(index=True, min_length=1, max_length=64)
     identifier: str = Field(index=True, unique=True, min_length=3, max_length=128)
+    identifier_display: str | None = Field(default=None, max_length=128)
     role: str = Field(default="student", index=True, max_length=16)
     school: str = Field(default="", index=True, max_length=128)
     major: str = Field(default="", index=True, max_length=128)
@@ -100,6 +101,10 @@ class User(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_login_at: datetime | None = Field(default=None)
+
+    @property
+    def display_identifier(self) -> str:
+        return self.identifier_display or self.identifier
 
 
 class CultivationProgram(SQLModel, table=True):
@@ -416,6 +421,34 @@ class TextbookSectionIndex(SQLModel, table=True):
             nullable=True,
         ),
     )
+
+
+class ChapterGenerationLease(SQLModel, table=True):
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_uid", "course_id"],
+            [
+                "usercourseknowledgeoutline.user_uid",
+                "usercourseknowledgeoutline.course_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_generation_outline",
+        ),
+    )
+    user_uid: str = Field(primary_key=True)
+    course_id: str = Field(primary_key=True, max_length=128)
+    chapter_id: str = Field(primary_key=True)
+    lease_id: str
+    section_weaknesses: dict = Field(sa_column=Column(_jsonb, nullable=False))
+    expires_at: datetime
+
+
+class TextbookIndexClaim(SQLModel, table=True):
+    textbook_id: str = Field(
+        primary_key=True, foreign_key="textbook.textbook_id", ondelete="CASCADE"
+    )
+    owner: str
+    expires_at: datetime
 
 
 class TextbookIndexState(SQLModel, table=True):

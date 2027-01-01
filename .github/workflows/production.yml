@@ -217,6 +217,22 @@ jobs:
           npm run gen:api
           git -C .. diff --exit-code -- frontend/openapi.json frontend/src/types/api.ts
 
+      - name: Exercise browser flows and persistent student submissions
+        working-directory: frontend
+        env:
+          TEST_DATABASE_URL: postgresql://mutiagent:mutiagent@localhost:5432/onetree_test
+          ONETREE_STUDENT_E2E_DATABASE_URL: postgresql://mutiagent:mutiagent@localhost:5432/onetree_test
+        run: |
+          uv --directory ../backend sync --extra test
+          uv --directory ../backend run python -c "import os,psycopg2; c=psycopg2.connect(os.environ['DATABASE_URL']); c.autocommit=True; c.cursor().execute('CREATE DATABASE onetree_test')"
+          npx playwright install --with-deps chromium
+          npm run e2e -- --workers=2
+          npm run e2e:student:integration
+          npm --prefix ../ai-gateway ci
+          npm --prefix ../ai-gateway run build
+          VITE_BASE_PATH=/onetree/ VITE_DEMO_MODE=true npm run build
+          npx playwright test --config playwright.stack.config.ts
+
   ai-gateway:
     runs-on: ubuntu-24.04
     steps:
@@ -294,7 +310,7 @@ jobs:
             "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update
-          sudo apt-get install -y postgresql-client-18 shellcheck
+          sudo apt-get install -y postgresql-client-18 shellcheck restic
           echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
       - name: Sync backend dependencies
         working-directory: backend

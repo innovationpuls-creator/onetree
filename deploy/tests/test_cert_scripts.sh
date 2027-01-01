@@ -243,6 +243,14 @@ run_script() {
     "$@"
 }
 
+mkdir -p "$TMP_DIR/clean/deploy/bin"
+cp "$CERT_VERIFY" "$CERT_ISSUE" "$TMP_DIR/clean/deploy/bin/"
+printf 'PUBLIC_IPV4=%s\nLETSENCRYPT_EMAIL=%s\n' "$PUBLIC_IPV4" "$LETSENCRYPT_EMAIL" > "$TMP_DIR/clean/.env.production"
+env -u PUBLIC_IPV4 -u LETSENCRYPT_EMAIL PATH="$STUB_BIN:$PATH" STUB_BIN="$STUB_BIN" COMMAND_LOG="$COMMAND_LOG" \
+  "$TMP_DIR/clean/deploy/bin/cert-verify" onetree-ip
+env -u PUBLIC_IPV4 -u LETSENCRYPT_EMAIL PATH="$STUB_BIN:$PATH" STUB_BIN="$STUB_BIN" COMMAND_LOG="$COMMAND_LOG" \
+  "$TMP_DIR/clean/deploy/bin/cert-issue" ip
+
 assert_no_sensitive_output() {
   local output_file="$1"
   python3 - "$output_file" "$LETSENCRYPT_EMAIL" <<'PY'

@@ -82,7 +82,8 @@ CHAPTER_1_QUESTIONS = [
         "question_id": "q1",
         "type": "single_choice",
         "prompt": "功能边界",
-        "options": [],
+        "correct_option_id": "A",
+        "options": [{"option_id": "A", "text": "甲"}, {"option_id": "B", "text": "乙"}],
         "points": 40,
         "knowledge_point_ids": ["功能边界"],
     },
@@ -342,17 +343,9 @@ def test_duplicate_knowledge_point_uses_only_explicit_source(tmp_path, source) -
     if source is not None:
         questions[0]["source_section_id"] = source
 
-    async def fake_gateway(_path: str, material: dict) -> dict:
-        assert {s["section_id"] for s in material["sections"]} == {"1.1", "1.2"}
-        return {"questions": questions}
-
-    with patch("app.api.forest.acall_gateway_ai", fake_gateway):
-        response = client.post(
-            f"/api/forest/courses/{COURSE}/chapters/1/quiz/generate",
-            json={},
-            headers=_auth_headers(UID),
-        )
-    assert response.status_code == 200
+    # Historical quizzes may lack source IDs and include retired knowledge
+    # points. Generation now forbids these, but grading must still support them.
+    _quiz(database_url, "1", questions)
 
     done = _submit_stream(client, "1", FAIL_GRADING)
     weakness = next(

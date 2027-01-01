@@ -2,6 +2,7 @@ import { frameJson, readSseFrames } from "../lib/sse";
 import type { components } from "../types/api";
 import {
 	API_BASE_URL,
+	ApiRequestError,
 	authenticatedFetch,
 	notifyAuthInvalidFromError,
 	readApiError,
@@ -108,9 +109,21 @@ export interface AdminKnowledgeBaseApi {
 		token: string,
 		textbookId: string,
 	): Promise<KnowledgeBaseIngestionJob>;
-	publishTextbook(token: string, textbookId: string): Promise<Textbook>;
-	unpublishTextbook(token: string, textbookId: string): Promise<Textbook>;
-	deleteTextbook(token: string, textbookId: string): Promise<void>;
+	publishTextbook(
+		token: string,
+		textbookId: string,
+		expectedRevision: number,
+	): Promise<Textbook>;
+	unpublishTextbook(
+		token: string,
+		textbookId: string,
+		expectedRevision: number,
+	): Promise<Textbook>;
+	deleteTextbook(
+		token: string,
+		textbookId: string,
+		expectedRevision: number,
+	): Promise<void>;
 	updateOutline(
 		token: string,
 		textbookId: string,
@@ -127,7 +140,9 @@ async function requestJson<TResponse>(
 	const response = await authenticatedFetch(`${API_BASE_URL}${path}`, {
 		...init,
 		headers: {
-			...(init.body ? { "Content-Type": "application/json" } : {}),
+			...(init.body && !(init.body instanceof FormData)
+				? { "Content-Type": "application/json" }
+				: {}),
 			Authorization: `Bearer ${token}`,
 			...init.headers,
 		},
@@ -138,9 +153,11 @@ async function requestJson<TResponse>(
 		const error = await readApiError(response);
 		init.signal?.throwIfAborted();
 		notifyAuthInvalidFromError(response, error);
-		throw new Error(
+		throw new ApiRequestError(
 			(typeof error?.detail === "string" ? error.detail : null) ??
 				"知识库操作失败",
+			response.status,
+			error,
 		);
 	}
 
@@ -316,24 +333,28 @@ export const adminKnowledgeBaseApi: AdminKnowledgeBaseApi = {
 			{ method: "POST" },
 		);
 	},
-	publishTextbook(token: string, textbookId: string) {
+	publishTextbook(token: string, textbookId: string, expectedRevision: number) {
 		return requestJson<Textbook>(
 			token,
-			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}/publish`,
+			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}/publish?expected_revision=${expectedRevision}`,
 			{ method: "POST" },
 		);
 	},
-	unpublishTextbook(token: string, textbookId: string) {
+	unpublishTextbook(
+		token: string,
+		textbookId: string,
+		expectedRevision: number,
+	) {
 		return requestJson<Textbook>(
 			token,
-			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}/unpublish`,
+			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}/unpublish?expected_revision=${expectedRevision}`,
 			{ method: "POST" },
 		);
 	},
-	deleteTextbook(token: string, textbookId: string) {
+	deleteTextbook(token: string, textbookId: string, expectedRevision: number) {
 		return requestJson<void>(
 			token,
-			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}`,
+			`/api/admin/knowledge-base/textbooks/${encodeURIComponent(textbookId)}?expected_revision=${expectedRevision}`,
 			{ method: "DELETE" },
 		);
 	},
@@ -401,4 +422,35 @@ export async function fetchKnowledgeGapNotices(
 	return Array.isArray(payload)
 		? (payload as KnowledgeGapNoticeRead[])
 		: [payload];
+}
+
+export function saveKnowledgeSource(
+	token: string,
+	source: KnowledgeSource,
+	editing: boolean,
+): Promise<KnowledgeSource> {
+	return requestJson(
+		token,
+		`/api/admin/knowledge-base/sources${editing ? `/${encodeURIComponent(source.source_id)}` : ""}`,
+		{ method: editing ? "PUT" : "POST", body: JSON.stringify(source) },
+	);
+}
+export function uploadKnowledgeTextbook(
+	token: string,
+	sourceId: string,
+	title: string,
+	file: File,
+	language = "zh",
+	signal?: AbortSignal,
+): Promise<KnowledgeBaseSourceConfirmResponse> {
+	const form = new FormData();
+	form.set("source_id", sourceId);
+	form.set("title", title);
+	form.set("file", file);
+	form.set("language", language);
+	return requestJson(token, "/api/admin/knowledge-base/uploads", {
+		method: "POST",
+		body: form,
+		signal,
+	});
 }

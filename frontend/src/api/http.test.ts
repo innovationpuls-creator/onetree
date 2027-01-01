@@ -82,6 +82,6 @@ describe("api error code helpers", () => {
 		);
 		expect(http.getApiErrorProvider({ provider: "  " })).toBeNull();
 		expect(http.getApiErrorProvider(null)).toBeNull();
-		expect([...http.API_ERROR_CODES]).toHaveLength(6);
+		expect([...http.API_ERROR_CODES]).toHaveLength(7);
 	});
 });

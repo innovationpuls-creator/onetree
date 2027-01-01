@@ -293,39 +293,66 @@ function buildLeafStreamEvents(
 	return events;
 }
 
-function buildGradeAttempt(body: Record<string, unknown>) {
+const SECOND_QUIZ = {
+	...DEMO_QUIZ,
+	quiz_id: "quiz-demo-ch2",
+	chapter_id: "2",
+	quiz_version: "e".repeat(64),
+	questions: [
+		{
+			...DEMO_QUIZ.questions[0],
+			prompt: "一个循环执行 n 次，每次只做常数次操作，时间复杂度是什么？",
+			options: [
+				{ option_id: "A", text: "O(1)" },
+				{ option_id: "B", text: "O(n)" },
+				{ option_id: "C", text: "O(n²)" },
+			],
+		},
+		{
+			...DEMO_QUIZ.questions[1],
+			prompt: "分析嵌套循环复杂度时，应如何计算内层执行次数？",
+		},
+		{
+			...DEMO_QUIZ.questions[2],
+			prompt: "写一段遍历数组并求和的代码。",
+			starter_code: "",
+		},
+	],
+};
+
+function buildGradeAttempt(body: Record<string, unknown>, quiz = DEMO_QUIZ) {
 	return {
-		attempt_id: "attempt-demo-ch1",
-		quiz_id: DEMO_QUIZ.quiz_id,
-		quiz_version: DEMO_QUIZ.quiz_version,
+		attempt_id: `attempt-demo-ch${quiz.chapter_id}`,
+		quiz_id: quiz.quiz_id,
+		quiz_version: quiz.quiz_version,
 		score: 96,
 		passed: true,
-		answers: (body.answers as Record<string, unknown>) ?? { q1: "C" },
+		answers: (body.answers as Record<string, unknown>) ?? {},
 		grading_result: {
 			score: 96,
 			passed: true,
-			summary: "概念与代码实现准确，已解锁第二章。",
+			summary: "这是演示评分，仅用于体验提交流程。",
 			question_results: [
 				{
 					question_id: "q1",
 					score: 30,
 					max_score: 30,
 					correct: true,
-					feedback: "正确：4! = 24 > 16 = 2^4。",
+					feedback: "这是演示反馈。",
 				},
 				{
 					question_id: "q2",
 					score: 26,
 					max_score: 30,
 					correct: true,
-					feedback: "主项思路正确，补充阈值 n0 后更严谨。",
+					feedback: "这是演示反馈。",
 				},
 				{
 					question_id: "q3",
 					score: 40,
 					max_score: 40,
 					correct: true,
-					feedback: "循环结构清晰，每步增量更新无重复计算。",
+					feedback: "这是演示反馈。",
 				},
 			],
 		},
@@ -340,7 +367,42 @@ export function installDemoFetch(): void {
 	installed = true;
 
 	const leafState = createLeafState();
-	let latestAttempt: Record<string, unknown> | null = null;
+	const attempts = new Map<string, Record<string, unknown>>();
+	const submissions = new Map<string, Record<string, unknown>>();
+	try {
+		const saved = JSON.parse(
+			sessionStorage.getItem("onetree-demo-submissions") ?? "{}",
+		);
+		if (saved && typeof saved === "object")
+			for (const [key, value] of Object.entries(saved)) {
+				if (value && typeof value === "object")
+					submissions.set(key, value as Record<string, unknown>);
+			}
+	} catch {
+		/* storage is optional in the demo */
+	}
+	for (const snapshot of submissions.values()) {
+		const attempt = snapshot.attempt;
+		if (
+			attempt &&
+			typeof attempt === "object" &&
+			"quiz_id" in attempt &&
+			typeof attempt.quiz_id === "string"
+		)
+			attempts.set(attempt.quiz_id, attempt as Record<string, unknown>);
+	}
+	if (attempts.has(DEMO_QUIZ.quiz_id)) {
+		leafState.chapter_progress[0] = {
+			...leafState.chapter_progress[0],
+			state: "passed",
+			best_score: 96,
+		};
+		leafState.chapter_progress[1] = {
+			...leafState.chapter_progress[1],
+			state: attempts.has(SECOND_QUIZ.quiz_id) ? "passed" : "available",
+			best_score: attempts.has(SECOND_QUIZ.quiz_id) ? 96 : 0,
+		};
+	}
 	const nativeFetch = window.fetch.bind(window);
 	const chatSession = {
 		session_id: "demo-session-1",
@@ -462,36 +524,119 @@ export function installDemoFetch(): void {
 
 		// Forest
 		if (/^\/api\/forest\/courses\/.+\/quiz$/.test(path)) {
+			const url = new URL(
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url,
+				window.location.origin,
+			);
+			const chapterId = url.searchParams.get("chapter_id") ?? "1";
+			const courseId = decodeURIComponent(path.split("/")[4] ?? "");
+			if (courseId !== DEMO_COURSE_ID || !["1", "2"].includes(chapterId))
+				return jsonResponse({ detail: "演示仅提供该课程前两章测验。" }, 404);
+			const quiz = chapterId === "1" ? DEMO_QUIZ : SECOND_QUIZ;
+			const latestAttempt = attempts.get(quiz.quiz_id) ?? null;
+
 			return jsonResponse({
 				course: leafState.course,
-				chapter: leafState.sections[0],
-				quiz: DEMO_QUIZ,
+				chapter: leafState.sections.find(
+					(section) => section.section_id === chapterId,
+				),
+				quiz,
 				latest_attempt: latestAttempt,
 				progress: {
 					course_node_id: DEMO_COURSE_ID,
-					chapter_id: "1",
-					state: latestAttempt ? "passed" : "available",
+					chapter_id: chapterId,
+					state: latestAttempt
+						? "passed"
+						: chapterId === "1" || attempts.has(DEMO_QUIZ.quiz_id)
+							? "available"
+							: "locked",
 					best_score: latestAttempt ? 96 : 0,
-					latest_attempt_id: latestAttempt ? "attempt-demo-ch1" : null,
+					latest_attempt_id: latestAttempt
+						? `attempt-demo-ch${chapterId}`
+						: null,
 					passed_at: latestAttempt ? new Date().toISOString() : null,
 					updated_at: new Date().toISOString(),
 				},
-				next_unlocked_chapter_id: latestAttempt ? "2" : null,
+				next_unlocked_chapter_id:
+					chapterId === "1" && latestAttempt ? "2" : null,
 				next_course_id: null,
 			});
 		}
 		if (/^\/api\/forest\/quizzes\/[^/]+\/attempts\/stream$/.test(path)) {
-			const attempt = buildGradeAttempt(body);
-			latestAttempt = attempt;
-			leafState.chapter_progress[0] = {
-				...leafState.chapter_progress[0],
+			const quizId = decodeURIComponent(path.split("/")[4] ?? "");
+			const quiz =
+				quizId === DEMO_QUIZ.quiz_id
+					? DEMO_QUIZ
+					: quizId === SECOND_QUIZ.quiz_id
+						? SECOND_QUIZ
+						: null;
+			if (!quiz) return jsonResponse({ detail: "未找到测验" }, 404);
+			const submissionKey =
+				typeof body.client_submission_id === "string"
+					? `${quizId}:${body.client_submission_id}`
+					: undefined;
+			const previous = submissionKey
+				? submissions.get(submissionKey)
+				: undefined;
+			if (previous) {
+				const saved = previous.attempt as Record<string, unknown>;
+				if (
+					JSON.stringify(saved.answers) !== JSON.stringify(body.answers ?? {})
+				) {
+					return jsonResponse(
+						{ detail: "这次提交已绑定其他答案，请重新确认。" },
+						409,
+					);
+				}
+				return sseResponse(
+					[{ event: "done", delayMs: 0, data: previous }],
+					init?.signal,
+				);
+			}
+			const attempt = buildGradeAttempt(body, quiz);
+			attempts.set(quizId, attempt);
+			const snapshot = {
+				attempt,
+				weaknesses: [],
+				canopy_overview: DEMO_CANOPY,
+				passing_score: 70,
+				next_unlocked_chapter_id: quiz.chapter_id === "1" ? "2" : null,
+				next_course_id: null,
+				next_chapter:
+					quiz.chapter_id === "1"
+						? {
+								section_id: "2",
+								title: "第二章：分析真实代码",
+								section_count: 1,
+							}
+						: null,
+			};
+			if (typeof body.client_submission_id === "string") {
+				submissions.set(`${quizId}:${body.client_submission_id}`, snapshot);
+				try {
+					sessionStorage.setItem(
+						"onetree-demo-submissions",
+						JSON.stringify(Object.fromEntries(submissions)),
+					);
+				} catch {
+					/* keep the in-memory snapshot */
+				}
+			}
+			const chapterIndex = quiz.chapter_id === "1" ? 0 : 1;
+			leafState.chapter_progress[chapterIndex] = {
+				...leafState.chapter_progress[chapterIndex],
 				state: "passed",
 				best_score: 96,
 			};
-			leafState.chapter_progress[1] = {
-				...leafState.chapter_progress[1],
-				state: "available",
-			};
+			if (chapterIndex === 0 && !attempts.has(SECOND_QUIZ.quiz_id))
+				leafState.chapter_progress[1] = {
+					...leafState.chapter_progress[1],
+					state: "available",
+				};
 			return sseResponse(
 				[
 					{
@@ -507,38 +652,37 @@ export function installDemoFetch(): void {
 					{
 						event: "done",
 						delayMs: 520,
-						data: {
-							attempt,
-							weaknesses: [],
-							canopy_overview: DEMO_CANOPY,
-							passing_score: 70,
-							next_unlocked_chapter_id: "2",
-							next_course_id: null,
-							next_chapter: {
-								section_id: "2",
-								title: "第二章：分析真实代码",
-								section_count: 1,
-							},
-						},
+						data: snapshot,
 					},
 				],
 				init?.signal,
 			);
 		}
 		if (path === "/api/forest/ai/stream") {
-			const reply =
-				"先看每次循环 `n` 加 1 后，`fact` 和 `power` 各自乘了什么：当 `n = 4` 时，`fact = 24` 首次大于 `power = 16`。";
+			const submitted =
+				typeof body.quiz_id === "string" && attempts.has(body.quiz_id);
+			const reply = submitted
+				? "复盘时先列出循环每一步的执行次数，再把各步相加，保留增长最快的一项。"
+				: "先逐次计算循环中两个变量的变化，再比较它们的大小。";
 			return sseResponse(
 				[
-					{ event: "chunk", delayMs: 180, data: { text: reply } },
-					{ event: "done", delayMs: 160, data: { text: reply } },
+					{
+						event: "forest_ai_text_chunk",
+						delayMs: 180,
+						data: { chunk: reply },
+					},
+					{ event: "forest_ai_completed", delayMs: 160, data: {} },
 				],
 				init?.signal,
 			);
 		}
 		if (/^\/api\/forest\/quizzes\/[^/]+\/submissions\//.test(path)) {
-			return latestAttempt
-				? jsonResponse(latestAttempt)
+			const parts = path.split("/");
+			const snapshot = submissions.get(
+				`${decodeURIComponent(parts[4] ?? "")}:${decodeURIComponent(parts[6] ?? "")}`,
+			);
+			return snapshot
+				? jsonResponse(snapshot)
 				: jsonResponse({ detail: "未找到提交记录" }, 404);
 		}
 

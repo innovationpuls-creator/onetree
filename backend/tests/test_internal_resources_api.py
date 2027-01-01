@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from sqlmodel import Session
@@ -10,6 +11,7 @@ from app.database import DEMO_USER_UID
 from app.models import ChapterWeakness, UserCourseKnowledgeOutline
 from app.orchestration.agents.course_resources import bilibili as bilibili_mod
 from app.services import course_generation_status_service as lock_service
+from app.services import resource_service
 from app.services.leaf_service import read_leaf_course
 from tests.test_internal_outline_api import (  # noqa: F401
     _compose,
@@ -70,7 +72,14 @@ def outlined(ctx):  # noqa: F811
 
 
 @pytest.fixture(autouse=True)
-def _clean_locks():
+def _clean_locks(monkeypatch):
+    real_time = resource_service._utc_now
+    monkeypatch.setattr(lock_service, "_test_offset", 0, raising=False)
+    monkeypatch.setattr(
+        resource_service,
+        "_utc_now",
+        lambda: real_time() + timedelta(seconds=lock_service._test_offset),
+    )
     lock_service._RUNNING.clear()
     yield
     lock_service._RUNNING.clear()
@@ -119,10 +128,11 @@ def test_prepare_gates_locks_and_releases(outlined) -> None:
     assert busy == {"status": "busy", "message": lock_service.BUSY_MESSAGE}
     finish = _finish(client, course_id, ready["lease_id"])
     assert finish.json()["released"] is True
-    assert _prepare(client, course_id).json()["status"] == "ready"
+    second = _prepare(client, course_id).json()
+    assert second["status"] == "ready"
+    assert _finish(client, course_id, second["lease_id"]).json()["released"]
 
     # The default chapter reference resolves to the first generatable chapter.
-    lock_service._RUNNING.clear()
     assert _prepare(client, course_id, "default").json()["chapter_section_id"] == "1"
 
 
@@ -146,6 +156,7 @@ def _renew(client, course_id, lease_id, chapter="1"):
 
 
 def _age_leases(seconds: float) -> None:
+    lock_service._test_offset += seconds
     for key, status in list(lock_service._RUNNING.items()):
         lock_service._RUNNING[key] = replace(
             status, renewed_at=status.renewed_at - seconds
@@ -181,12 +192,15 @@ def test_a_lost_lease_cannot_be_renewed_or_release_the_new_run(outlined) -> None
     assert _finish(client, course_id, old).json()["released"] is False
     assert _prepare(client, course_id).json()["status"] == "busy"
     assert _finish(client, course_id, new).json()["released"] is True
+    lock_service._RUNNING.clear()
+    assert _renew(client, course_id, old).json() == {"renewed": False}
 
 
 def test_renew_takes_back_a_free_chapter_after_a_backend_restart(outlined) -> None:
     client, course_id, _ = outlined
     lease = _prepare(client, course_id).json()["lease_id"]
     lock_service._RUNNING.clear()  # a restarted backend forgets every lease
+    assert _prepare(client, course_id).json()["status"] == "busy"
     assert _renew(client, course_id, lease).json() == {"renewed": True}
     assert _prepare(client, course_id).json()["status"] == "busy"
     assert _finish(client, course_id, lease).json()["released"] is True
@@ -900,6 +914,8 @@ def test_resource_publication_consumes_only_the_weaknesses_used_by_that_section(
             return {wid for wid in ids if session.get(ChapterWeakness, wid).consumed}
 
     lease = _prepare(client, course_id).json()["lease_id"]
+    lock_service._RUNNING.clear()
+    assert _renew(client, course_id, lease).json() == {"renewed": True}
     with Session(engine) as session:
         _add_weakness(session, course_id, "new-first", f"point-{first}")
         _add_weakness(
@@ -918,6 +934,8 @@ def test_resource_publication_consumes_only_the_weaknesses_used_by_that_section(
         "new-second",
     ]
     for sid, used in ((first, "first"), (second, "second")):
+        # Prompt and save may each hit a new backend before its first renewal.
+        lock_service._RUNNING.clear()
         prompt = client.post(
             _section_url(course_id, sid, "markdown/prompt"), headers=INTERNAL, json={}
         )
@@ -975,7 +993,7 @@ def test_finish_generation_with_lost_or_expired_lease_skips_scoring_and_weakness
     monkeypatch.setattr(
         markdown_mod,
         "_score_generated_resources",
-        lambda uid, _outline: scored_calls.append(uid),
+        lambda _session, uid, _outline: scored_calls.append(uid),
     )
 
     with Session(engine) as session:
@@ -1056,7 +1074,7 @@ def test_finish_generation_skips_weakness_consumption_if_lease_lost_during_scori
     lease_1 = _prepare(client, course_id).json()["lease_id"]
     lease_2_holder: list[str] = []
 
-    def score_then_steal(_uid, _outline):
+    def score_then_steal(_session, _uid, _outline):
         _age_leases(lock_service.LEASE_TTL_SECONDS)
         lease_2_holder.append(
             lock_service.start_course_generation(DEMO_USER_UID, course_id, "1").lease_id
@@ -1097,3 +1115,53 @@ def test_lease_helpers_reject_missing_empty_and_expired_leases() -> None:
     with pytest.raises(lock_service.ChapterLeaseLostError):
         lock_service.assert_course_generation_lease("u", "c", "1", lease.lease_id)
     assert lock_service.finish_course_generation("u", "c", "1", lease.lease_id) is False
+
+
+def test_persisted_generation_can_move_between_processes_without_stale_scoring(
+    outlined,
+    ctx,  # noqa: F811
+    monkeypatch,
+):
+    from app.orchestration.agents.course_resources import markdown as markdown_mod
+    from app.services.leaf_service import read_leaf_course
+
+    client, course_id, leaves = outlined
+    first = _prepare(client, course_id).json()["lease_id"]
+    first_process = lock_service._RUNNING.copy()
+    lock_service._RUNNING.clear()
+    with Session(ctx[1]) as session:
+        assert (
+            lock_service.get_course_generation_status(
+                DEMO_USER_UID, course_id, session=session
+            ).lease_id
+            == first
+        )
+        assert (
+            read_leaf_course(session, DEMO_USER_UID, course_id).generation_status
+            is not None
+        )
+    _save(
+        client, course_id, leaves[0], "markdown", failure="test", lease_id=first
+    ).raise_for_status()
+    lock_service._RUNNING.clear()
+    assert _finish(client, course_id, first).json()["released"]
+    lock_service._RUNNING.update(first_process)
+    next_run = _prepare(client, course_id).json()
+    assert next_run["status"] == "ready"
+    second = next_run["lease_id"]
+    lock_service._RUNNING.update(first_process)
+    scores = []
+    monkeypatch.setattr(
+        markdown_mod, "_score_generated_resources", lambda *_: scores.append(1)
+    )
+    assert _finish(client, course_id, first, succeeded_section_ids=leaves).json() == {
+        "released": False,
+        "scored": False,
+    }
+    assert scores == []
+    assert _renew(client, course_id, second).json()["renewed"]
+    assert _finish(client, course_id, second, succeeded_section_ids=leaves).json() == {
+        "released": True,
+        "scored": True,
+    }
+    assert scores == [1]

@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from sqlalchemy import delete, func, not_, or_
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
 from app.models import (
     Textbook,
+    TextbookIndexClaim,
     TextbookIndexState,
     TextbookSectionContent,
     TextbookSectionIndex,
@@ -37,6 +40,9 @@ def invalidate_section_index(session: Session, textbook_id: str) -> None:
     index would stay marked as current.
     """
     _lock_textbook(session, textbook_id)
+    session.execute(
+        delete(TextbookIndexClaim).where(TextbookIndexClaim.textbook_id == textbook_id)
+    )
     session.execute(
         delete(TextbookIndexState).where(TextbookIndexState.textbook_id == textbook_id)
     )
@@ -77,8 +83,22 @@ def refresh_next_textbook(
     if pending is None:
         return "idle"
     textbook_id, has_text = pending
+    owner = uuid.uuid4().hex
+    _lock_textbook(session, textbook_id)
+    if _next_pending(session, model) != pending:
+        session.rollback()
+        return "idle"
+    expiry = _now() + timedelta(minutes=3)
+    session.execute(
+        insert(TextbookIndexClaim)
+        .values(textbook_id=textbook_id, owner=owner, expires_at=expiry)
+        .on_conflict_do_update(
+            index_elements=["textbook_id"], set_={"owner": owner, "expires_at": expiry}
+        )
+    )
+    session.commit()
     try:
-        _build(session, textbook_id, client if has_text else None, on_batch)
+        _build(session, textbook_id, client if has_text else None, on_batch, owner)
     except EmbeddingUnavailable as error:
         logger.warning(
             "section_index_embedding_unavailable textbook=%s reason=%s",
@@ -90,6 +110,16 @@ def refresh_next_textbook(
     else:
         return "indexed"
     session.rollback()
+    _lock_textbook(session, textbook_id)
+    removed = session.execute(
+        delete(TextbookIndexClaim).where(
+            TextbookIndexClaim.textbook_id == textbook_id,
+            TextbookIndexClaim.owner == owner,
+        )
+    )
+    if not removed.rowcount:
+        session.rollback()
+        return "retry"
     _move_to_end(session, textbook_id)
     return "retry"
 
@@ -99,6 +129,7 @@ def _build(
     textbook_id: str,
     client: EmbeddingClient | None,
     on_batch: Callable[[], None],
+    owner: str,
 ) -> None:
     """Without ``client`` only the text is stored."""
     source = _source(session, textbook_id)
@@ -108,6 +139,11 @@ def _build(
         texts = [chunk.content for chunk in chunks]
 
         def after_batch() -> None:
+            claim = session.get(TextbookIndexClaim, textbook_id, with_for_update=True)
+            if claim is None or claim.owner != owner:
+                raise EmbeddingUnavailable("索引任务已失效")
+            claim.expires_at = _now() + timedelta(minutes=3)
+            session.commit()
             on_batch()
             session.rollback()  # ``on_batch`` may have opened a transaction again
 
@@ -118,8 +154,15 @@ def _build(
     # Publishing, and replacing the content of a published textbook, invalidate
     # under this lock: neither can slip in between the check and the commit.
     _lock_textbook(session, textbook_id)
-    if _source(session, textbook_id) != source:
+    claim = session.get(
+        TextbookIndexClaim, textbook_id, with_for_update=True, populate_existing=True
+    )
+    if claim is None or claim.owner != owner:
         session.rollback()
+        return
+    if _source(session, textbook_id) != source:
+        session.delete(claim)
+        session.commit()
         return  # changed meanwhile: still pending, take it up again
     delete_section_index(session, textbook_id)
     session.add_all(chunks)
@@ -151,7 +194,16 @@ def _next_pending(session: Session, model: str) -> tuple[str, bool] | None:
     row = session.exec(
         select(Textbook.textbook_id, has_text)
         .join(state, state.textbook_id == Textbook.textbook_id, isouter=True)
-        .where(Textbook.student_availability_status == "published", pending)
+        .where(
+            Textbook.student_availability_status == "published",
+            pending,
+            ~select(TextbookIndexClaim.textbook_id)
+            .where(
+                TextbookIndexClaim.textbook_id == Textbook.textbook_id,
+                TextbookIndexClaim.expires_at > _now(),
+            )
+            .exists(),
+        )
         .order_by(tried, state.attempted_at.nulls_first(), Textbook.textbook_id)
         .limit(1)
     ).first()

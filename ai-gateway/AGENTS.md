@@ -1,6 +1,6 @@
 # AI Gateway AGENTS.md
 
-Hono + LangGraph.js + Pi SDK。所有模型调用、提示词和 Agent 都在这里。这个服务不连数据库，读写数据统一走 `src/backendClient.ts`。
+Hono + LangGraph.js + Pi SDK。所有模型调用和 Agent 编排在这里。课程资源提示词由后端 `resource_service.py` 使用教材和教学规则组装，网关消费内部接口的结果。这个服务不连数据库，读写数据统一走 `src/backendClient.ts`。
 
 ## Agent
 

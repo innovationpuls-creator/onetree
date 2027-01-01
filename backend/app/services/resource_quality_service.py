@@ -155,7 +155,7 @@ def score_course_resources(
             )
         )
 
-    session.commit()
+    session.flush()
 
     return {
         "accuracy": accuracy,

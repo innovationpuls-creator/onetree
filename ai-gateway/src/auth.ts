@@ -31,7 +31,7 @@ export function jwtAuth(
 		try {
 			const { payload } = await jwtVerify(match[1], key, { algorithms: ["HS256"] });
 			sub = payload.sub;
-			authVersion = payload.auth_version ?? 0;
+			authVersion = payload.auth_version === undefined ? 0 : payload.auth_version;
 		} catch {
 			throw authInvalid();
 		}

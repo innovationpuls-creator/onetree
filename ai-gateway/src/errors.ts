@@ -4,6 +4,7 @@ export const ERROR_CODES = [
 	"AUTH_INVALID",
 	"ACCOUNT_DISABLED",
 	"MODEL_NOT_CONFIGURED",
+	"MODEL_UPSTREAM_ERROR",
 	"MODEL_OAUTH_EXPIRED",
 	"MODEL_CAPABILITY_MISMATCH",
 	"INTERNAL_SERVICE_UNAVAILABLE",
@@ -83,4 +84,4 @@ export const modelCapabilityMismatch = (detail: string) =>
 export const internalServiceUnavailable = () =>
 	new GatewayError(503, "INTERNAL_SERVICE_UNAVAILABLE", "AI 服务暂时不可用，请稍后重试");
 export const upstreamModelError = (detail: string, status = 502) =>
-	new GatewayError(status, undefined, detail);
+	new GatewayError(status, "MODEL_UPSTREAM_ERROR", detail);

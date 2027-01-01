@@ -131,7 +131,10 @@ def test_validate_generated_quiz_enforces_points_sum_and_unique_ids() -> None:
             "question_id": "q1",
             "type": "single_choice",
             "prompt": "题1",
-            "options": [{"option_id": "A", "text": "甲"}],
+            "options": [
+                {"option_id": "A", "text": "甲"},
+                {"option_id": "B", "text": "乙"},
+            ],
             "correct_option_id": "A",
             "points": 30,
         },
@@ -287,3 +290,46 @@ def test_normalize_grading_result_validates_items_against_questions() -> None:
 def test_normalize_grading_result_validates_unanchored_items(item: dict) -> None:
     with pytest.raises(ValueError):
         normalize_grading_result({"score": 10, "question_results": [item]})
+
+
+def test_generated_choice_preserves_opaque_ids_and_validates_sources():
+    questions = [
+        {
+            "type": "single_choice",
+            "points": 30,
+            "prompt": "选一项",
+            "source_section_id": "s",
+            "options": [
+                {"option_id": "Ab-1", "text": "甲"},
+                {"option_id": "Ab-2", "text": "乙"},
+            ],
+            "correct_option_id": "Ab-1",
+        },
+        *[
+            {
+                "type": "short_answer",
+                "points": 35,
+                "prompt": "说明",
+                "source_section_id": "s",
+            }
+            for _ in range(2)
+        ],
+    ]
+    assert (
+        validate_generated_quiz(questions, allowed_sections={"s"})[0][
+            "correct_option_id"
+        ]
+        == "Ab-1"
+    )
+    for change in (
+        {"options": []},
+        {"correct_option_id": "AB-1"},
+        {"source_section_id": "other"},
+        {"knowledge_point_ids": ["unknown"]},
+    ):
+        with pytest.raises(ValueError):
+            validate_generated_quiz(
+                [{**questions[0], **change}, *questions[1:]],
+                allowed_sections={"s"},
+                knowledge_points=set(),
+            )

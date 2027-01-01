@@ -25,3 +25,11 @@
 ## 测验答卷复习
 
 读取 Forest 章节材料时可在 `quiz_id` 之外指定 `attempt_id`，对应前端 `active_question_context.attempt_id`。只有该学生、该测验且题目版本匹配的答卷可用于复习。指定的答卷无效时返回未提交状态，省略答卷 ID 时沿用最近一次答卷。编辑中的草稿不传测验或答卷 ID。
+
+`auth-version.json` 描述账号认证版本为 0 时两端的 JWT 兼容边界。旧令牌可以没有字段，显式提供时必须是与账号匹配的整数。布尔值、字符串和空值无效。
+
+## 累计成长报告的测验证据
+
+网关以 `read_quiz` 和目录中的 `evidence_id` 请求 `POST /internal/canopy/{user_uid}/report-evidence`。首次省略 `cursor`。返回的 `text` 是完整 JSON，题干、作答和逐题反馈分别节选。换题前的作答仅展示统计信息。
+
+截断字段提供 `next_cursor`。续读须保留同一个 `evidence_id` 并将该值原样作为 `cursor`。网关在 `report-validate` 的 `details` 中以证据 ID 保存首段，以返回的 `detail_id` 保存续读内容。每份报告最多读取六次，包含续读。后端根据当前学生记录重新读取并逐段比对。正文引用始终使用目录证据 ID。

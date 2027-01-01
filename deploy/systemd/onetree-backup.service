@@ -1,0 +1,13 @@
+[Unit]
+Description=Create and verify an encrypted offsite OneTree backup
+Wants=network-online.target
+After=network-online.target docker.service
+OnFailure=onetree-backup-alert.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/onetree
+EnvironmentFile=/etc/onetree/backup.env
+ExecStart=/opt/onetree/deploy/bin/backup-offsite
+TimeoutStartSec=2h
+UMask=0077

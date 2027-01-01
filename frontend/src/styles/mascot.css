@@ -66,6 +66,7 @@
 	animation: none;
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .lp-mascot-glow {
 	position: absolute;
 	inline-size: calc(var(--m) * 2.1);
@@ -79,6 +80,7 @@
 	animation: lp-breathe 7s var(--ease-breathe) infinite alternate;
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .lp-mascot-body {
 	position: relative;
 	display: grid;
@@ -105,6 +107,7 @@
 	animation: lp-bob 6s var(--ease-breathe) infinite;
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .lp-mascot-eyes {
 	display: flex;
 	gap: calc(var(--m) * 0.2);
@@ -117,6 +120,7 @@
 	transition: transform 360ms var(--ease-editorial);
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .lp-mascot-eye i {
 	display: block;
 	inline-size: 100%;
@@ -212,7 +216,9 @@
 /* 循环动画只在 full 档运行；减少动效时完全静止 */
 html:not([data-motion-tier="full"]) .lp-mascot-glow,
 html:not([data-motion-tier="full"]) .lp-mascot-body,
-html:not([data-motion-tier="full"]) .lp-mascot-eye i {
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
+	html:not([data-motion-tier="full"]) .lp-mascot-eye
+	i {
 	animation: none;
 }
 

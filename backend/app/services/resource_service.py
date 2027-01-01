@@ -12,11 +12,11 @@ from __future__ import annotations
 import copy
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlmodel import Session, select
 
-from app.models import ChapterWeakness, UserProfile
+from app.models import ChapterGenerationLease, ChapterWeakness, UserProfile
 from app.orchestration.agents.course_resources import animation as animation_mod
 from app.orchestration.agents.course_resources import bilibili as bilibili_mod
 from app.orchestration.agents.course_resources import common as common_mod
@@ -38,11 +38,14 @@ from app.orchestration.recovery import (
 )
 from app.orchestration.source_mode import section_source_issue
 from app.services.course_generation_status_service import (
+    BUSY_MESSAGE,
+    LEASE_LOST_MESSAGE,
+    LEASE_TTL_SECONDS,
+    ChapterLeaseLostError,
     CourseGenerationStatus,
     assert_course_generation_lease,
     finish_course_generation,
     get_course_generation_status,
-    has_active_course_generation_lease,
     renew_course_generation,
     start_course_generation,
 )
@@ -176,9 +179,15 @@ def _record_restarts(
 
 
 def _focus_question(
-    outline: dict, chapter_id: str, section_ids: list[str], confirm_resume: bool
+    outline: dict,
+    chapter_id: str,
+    section_ids: list[str],
+    confirm_resume: bool,
+    mode: str,
 ) -> dict | None:
     """`generate` 要先问学生侧重点时的应答；可以直接开始或续跑时为 None。"""
+    if mode != "generate":
+        return None
     question = {"status": "needs_focus", "chapter_section_id": chapter_id}
     if set(section_ids) & set(regenerating_section_ids(outline)):
         if not confirm_resume:
@@ -242,6 +251,32 @@ def _chapter_section_weaknesses(
     return by_section
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _lease_expiry() -> datetime:
+    return _utc_now() + timedelta(seconds=LEASE_TTL_SECONDS)
+
+
+def _live_record(
+    session: Session, key: tuple[str, str, str], lease_id: str
+) -> ChapterGenerationLease | None:
+    row = session.get(
+        ChapterGenerationLease, key, with_for_update=True, populate_existing=True
+    )
+    if row and row.lease_id == lease_id and row.expires_at > _utc_now():
+        return row
+    return None
+
+
+def _chapter_reference(session, user_uid, course_id, outline, chapter_ref):
+    ref = chapter_ref.strip()
+    if not ref or ref in {"default", "__default__"}:
+        ref = first_generatable_chapter_id(session, user_uid, course_id, outline) or ""
+    return ref
+
+
 def prepare_generation(
     session: Session,
     user_uid: str,
@@ -265,9 +300,7 @@ def prepare_generation(
     outline = get_user_course_knowledge_outline(session, user_uid, course_id)
     if not is_current_leaf_course(session, user_uid, course_id):
         return {"status": "refused", "message": "只能为当前课程生成教学内容。"}
-    ref = chapter_ref.strip()
-    if not ref or ref in {"default", "__default__"}:
-        ref = first_generatable_chapter_id(session, user_uid, course_id, outline) or ""
+    ref = _chapter_reference(session, user_uid, course_id, outline, chapter_ref)
     if not ref or not chapter_generation_is_available(
         session, user_uid, course_id, ref, outline
     ):
@@ -285,12 +318,16 @@ def prepare_generation(
     if not targets:
         return {"status": "refused", "message": "这一章没有可生成的小节。"}
 
-    target_ids = [_clean(t.get("section_id")) for t in targets]
-    question = (
-        _focus_question(outline, ref, target_ids, confirm_resume)
-        if mode == "generate"
-        else None
+    active = session.get(
+        ChapterGenerationLease,
+        (user_uid, course_id, ref),
+        with_for_update=True,
+        populate_existing=True,
     )
+    if active and active.expires_at > _utc_now():
+        return {"status": "busy", "message": BUSY_MESSAGE}
+    target_ids = [_clean(t.get("section_id")) for t in targets]
+    question = _focus_question(outline, ref, target_ids, confirm_resume, mode)
     weaknesses = (
         _chapter_section_weaknesses(session, user_uid, course_id, ref, outline)
         if question is None
@@ -298,7 +335,7 @@ def prepare_generation(
     )
     try:
         lease = start_course_generation(
-            user_uid, course_id, ref, section_weaknesses=weaknesses
+            user_uid, course_id, ref, section_weaknesses=weaknesses, persisted=True
         )
     except ValueError as exc:
         return {"status": "busy", "message": str(exc)}
@@ -308,9 +345,20 @@ def prepare_generation(
         return question
 
     try:
+        session.merge(
+            ChapterGenerationLease(
+                user_uid=user_uid,
+                course_id=course_id,
+                chapter_id=ref,
+                lease_id=lease.lease_id,
+                section_weaknesses=weaknesses,
+                expires_at=_lease_expiry(),
+            )
+        )
         outline = _record_restarts(
             session, user_uid, outline, target_ids, mode, regeneration_focus.strip()
         )
+        session.commit()
     except Exception:
         session.rollback()
         finish_course_generation(user_uid, course_id, ref, lease.lease_id)
@@ -347,7 +395,7 @@ def markdown_prompt(
     )
     chapter_id = common_mod._root_section_id_for_section(outline, section)
     generation = get_course_generation_status(
-        user_uid, course_id, chapter_id=chapter_id
+        user_uid, course_id, chapter_id=chapter_id, session=session
     )
     weaknesses = generation.section_weaknesses.get(section_id) if generation else None
     if weaknesses:
@@ -762,17 +810,23 @@ def save_section_phase(
 ) -> dict:
     """Atomically merge one section's phase result under the student lock.
 
-    Requires an active chapter generation lease (checked before acquiring the DB
-    lock and again immediately before commit, as the lease is held in process
-    memory rather than PostgreSQL). Only this section's keys are touched, so
-    concurrent sections never overwrite each other.
+    Acquire the student and durable lease locks in the same order as prepare.
+    A request may reach a different backend from the one that started the run.
     """
     if phase not in PHASES:
         raise ResourceRequestError("未知的资源阶段。")
     chapter_key = chapter_id.strip()
-    assert_course_generation_lease(user_uid, course_id, chapter_key, lease_id)
+    key = (user_uid, course_id, chapter_key)
     try:
         lock_student(session, user_uid)
+        row = _live_record(session, key, lease_id)
+        if row is not None:
+            renew_course_generation(
+                *key, lease_id, recovered_weaknesses=row.section_weaknesses
+            )
+        generation = assert_course_generation_lease(*key, lease_id)
+        if generation.persisted and row is None:
+            raise ChapterLeaseLostError(LEASE_LOST_MESSAGE)
         outline = copy.deepcopy(_load(session, user_uid, course_id))
         section = _section(outline, section_id)
         chapter_root = common_mod._resolve_root_section_for_reference(
@@ -789,9 +843,6 @@ def save_section_phase(
             != chapter_root_id
         ):
             raise ResourceRequestError("指定小节不属于该章节。")
-        generation = assert_course_generation_lease(
-            user_uid, course_id, chapter_key, lease_id
-        )
         failure = failure.strip()
         failed = bool(failure)
         if failed:
@@ -824,7 +875,9 @@ def save_section_phase(
             failure_reason=failure,
         )
         upsert_user_course_knowledge_outline(session, user_uid, outline, commit=False)
-        assert_course_generation_lease(user_uid, course_id, chapter_key, lease_id)
+        assert_course_generation_lease(*key, lease_id)
+        if row is not None and row.expires_at <= _utc_now():
+            raise ChapterLeaseLostError(LEASE_LOST_MESSAGE)
         session.commit()
     except Exception:
         session.rollback()
@@ -846,46 +899,45 @@ def finish_generation(
     lease_id: str,
 ) -> dict:
     """Release this run's chapter lease if still owned; score only while owning it."""
-    if not has_active_course_generation_lease(
-        user_uid, course_id, chapter_id, lease_id
-    ):
-        return {"released": False, "scored": False}
+    key = (user_uid, course_id, chapter_id)
+    lost = {"released": False, "scored": False}
+    lock_student(session, user_uid)
+    record = _live_record(session, key, lease_id)
+    if record is None:
+        return lost
     scored = False
-    still_owned = True
-    released = False
-    try:
-        if succeeded_section_ids:
-            outline = get_user_course_knowledge_outline(session, user_uid, course_id)
-            if isinstance(outline, dict):
-                if not has_active_course_generation_lease(
-                    user_uid, course_id, chapter_id, lease_id
-                ):
-                    still_owned = False
-                    return {"released": False, "scored": False}
-                markdown_mod._score_generated_resources(user_uid, outline)
-                if not has_active_course_generation_lease(
-                    user_uid, course_id, chapter_id, lease_id
-                ):
-                    still_owned = False
-                    return {"released": False, "scored": False}
-                scored = True
-    except Exception:  # noqa: BLE001 - scoring is best effort, the lock must still be released
-        session.rollback()
-        logger.warning(
-            "Resource scoring failed for %s/%s", user_uid, course_id, exc_info=True
-        )
-    finally:
-        if still_owned:
-            released = finish_course_generation(
-                user_uid, course_id, chapter_id, lease_id
+    if succeeded_section_ids:
+        try:
+            with session.begin_nested():
+                outline = get_user_course_knowledge_outline(
+                    session, user_uid, course_id
+                )
+                if isinstance(outline, dict):
+                    markdown_mod._score_generated_resources(session, user_uid, outline)
+                    scored = True
+        except Exception:  # Scoring is optional, releasing a valid lease is not.
+            logger.warning(
+                "Resource scoring failed for %s/%s", user_uid, course_id, exc_info=True
             )
-    return {"released": released, "scored": scored}
+    if record.expires_at <= _utc_now():
+        session.rollback()
+        return lost
+    session.delete(record)
+    session.commit()
+    finish_course_generation(*key, lease_id)
+    return {"released": True, "scored": scored}
 
 
 def renew_generation(
-    user_uid: str, course_id: str, chapter_id: str, lease_id: str
+    session: Session, user_uid: str, course_id: str, chapter_id: str, lease_id: str
 ) -> dict:
-    """Keep this run's chapter lease alive; ``renewed`` is false once it was lost."""
-    return {
-        "renewed": renew_course_generation(user_uid, course_id, chapter_id, lease_id)
-    }
+    key = (user_uid, course_id, chapter_id)
+    row = _live_record(session, key, lease_id)
+    if row is None or not renew_course_generation(
+        *key, lease_id, recovered_weaknesses=row.section_weaknesses
+    ):
+        return {"renewed": False}
+    row.expires_at = _lease_expiry()
+    session.add(row)
+    session.commit()
+    return {"renewed": True}

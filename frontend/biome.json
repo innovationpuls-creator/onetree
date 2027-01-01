@@ -28,7 +28,16 @@
 					"options": {
 						"ignore": ["tailwind"]
 					}
-				}
+				},
+				"noConfusingVoidType": "error"
+			},
+			"style": {
+				"noDescendingSpecificity": "error",
+				"noNonNullAssertion": "error"
+			},
+			"complexity": {
+				"noImportantStyles": "error",
+				"noUselessFragments": "error"
 			}
 		}
 	},

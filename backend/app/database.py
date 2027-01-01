@@ -133,6 +133,18 @@ def init_db(engine: Engine, *, seed_users: bool = True) -> None:
         SQLModel.metadata.create_all(engine)
         migrate_removed_learning_path_table(engine)
 
+    from migrations.runtime_state import (
+        ensure_vector,
+        migrate_upload_references,
+        normalize_identifiers,
+    )
+
+    with engine.begin() as connection:
+        if os.getenv("EMBEDDING_BASE_URL"):
+            ensure_vector(connection)
+        if not empty:
+            normalize_identifiers(connection)
+            migrate_upload_references(connection)
     if not seed_users:
         return
 
@@ -164,7 +176,10 @@ def ensure_demo_user(engine: Engine) -> None:
 
 def _ensure_admin_user(session: Session) -> None:
     admin_username = os.getenv("ADMIN_USERNAME")
-    admin_identifier = os.getenv("ADMIN_IDENTIFIER")
+    from app.schemas import canonical_identifier
+
+    admin_display = (os.getenv("ADMIN_IDENTIFIER") or "").strip()
+    admin_identifier = canonical_identifier(admin_display)
     admin_password = os.getenv("ADMIN_PASSWORD")
     if not admin_username or not admin_identifier or not admin_password:
         return
@@ -188,6 +203,7 @@ def _ensure_admin_user(session: Session) -> None:
             uid="00000000-0000-0000-0000-0000000000ad",
             username=admin_username,
             identifier=admin_identifier,
+            identifier_display=admin_display,
             role="admin",
             provider="password",
             password_hash=hash_password(admin_password),

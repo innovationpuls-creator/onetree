@@ -409,3 +409,52 @@ def test_security_password_helpers_enforce_72_byte_limit() -> None:
     for exact_limit in ("a" * 72, "汉" * 24, "abc" + "汉" * 23):
         hashed = hash_password(exact_limit)
         assert verify_password(exact_limit, hashed) is True
+
+
+def test_auth_version_contract(tmp_path):
+    import json
+
+    from app.core.security import create_access_token
+    from app.database import DEMO_USER_UID
+
+    client = make_client(tmp_path)
+    path = Path(__file__).parents[2] / "contracts/internal/auth-version.json"
+    for case in json.loads(path.read_text()):
+        token = create_access_token({"sub": DEMO_USER_UID, **case["claims"]})
+        response = client.get(
+            "/api/auth/me", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert response.status_code == case["status"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [("138 1234 5678", "13812345678"), ("Alice@Example.COM", "Alice@example.com")],
+)
+def test_authentication_uses_same_identifier_as_registration(tmp_path, raw, canonical):
+    client = make_client(tmp_path)
+    payload = {
+        "username": "林小鹿",
+        "identifier": raw,
+        "password": "learn-agent-123",
+        "confirm_password": "learn-agent-123",
+        "school": "南山大学",
+        "major": "软件工程",
+        "class_name": "一班",
+    }
+    registered = client.post("/api/auth/register", json=payload)
+    assert registered.status_code == 201
+    assert registered.json()["user"]["identifier"] == raw
+    assert (
+        client.post(
+            "/api/auth/register", json={**payload, "identifier": canonical}
+        ).status_code
+        == 409
+    )
+    for identifier in (raw, canonical):
+        login = client.post(
+            "/api/auth/login",
+            json={"account": identifier, "password": payload["password"]},
+        )
+        assert login.status_code == 200, login.text
+        assert login.json()["user"]["identifier"] == raw

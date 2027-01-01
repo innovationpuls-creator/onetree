@@ -93,8 +93,8 @@ def claim_next_ingestion_job(
         return job
 
 
-def run_worker(poll_seconds: float) -> None:
-    worker_id = f"worker-{uuid.uuid4().hex}"
+def run_worker(poll_seconds: float, worker_id: str | None = None) -> None:
+    worker_id = worker_id or f"worker-{uuid.uuid4().hex}"
     indexer = _SectionIndexer(embedding_client_from_env(), worker_id)
     while True:
         with Session(get_engine()) as session:
@@ -265,6 +265,7 @@ def _record_worker_heartbeat_safely(session: Session, worker_id: str) -> None:
     try:
         record_worker_heartbeat(session, worker_id, datetime.now(timezone.utc))
     except Exception:
+        session.rollback()
         logger.exception(
             "knowledge_base_worker_heartbeat_write_failed",
             extra={"worker_id": worker_id},

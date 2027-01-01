@@ -54,7 +54,7 @@ def test_written_answer_limit_is_checked_before_grading(
     boundary = "  " + "😀" * 3996 + "结论=正确\n"
     answers = {
         "written": boundary,
-        "image": {"data_url": "data:image/png;base64," + "A" * 9000},
+        "image": {"data_url": "data:image/png;base64,iVBORw0KGgoA" + "A" * 9000},
     }
     path = f"/api/forest/quizzes/quiz{suffix}"
 
@@ -73,3 +73,30 @@ def test_written_answer_limit_is_checked_before_grading(
             assert "event: done" in response.text
         grading.assert_awaited_once_with(uid, questions, answers)
         persist.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {"stray": "A"},
+        {"text": 12},
+        {"choice": "B"},
+        {"image": {"data_url": "bad"}},
+        {"text": {"text": "x"}},
+    ],
+)
+def test_rejects_malformed_answers(answers):
+    from fastapi import HTTPException
+
+    questions = [
+        {
+            "question_id": "choice",
+            "type": "single_choice",
+            "options": [{"option_id": "A", "text": "甲"}],
+        },
+        {"question_id": "text", "type": "short_answer"},
+        {"question_id": "image", "type": "image_upload"},
+    ]
+    with pytest.raises(HTTPException) as error:
+        forest_submission_service._validate_answer_shape(questions, answers)
+    assert error.value.status_code == 422

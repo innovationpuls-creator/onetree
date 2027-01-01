@@ -240,7 +240,7 @@ def read_leaf_course(
         dict(section_errors_value) if isinstance(section_errors_value, dict) else {}
     )
     section_progress = _section_progress(outline)
-    running = get_course_generation_status(user_uid, course_node_id)
+    running = get_course_generation_status(user_uid, course_node_id, session=session)
 
     generation_status = (
         LeafGenerationStatusRead(

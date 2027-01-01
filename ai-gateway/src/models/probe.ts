@@ -47,7 +47,7 @@ function explain(message: string): string {
 	if (status && Number(status) >= 500) return `上游服务错误（${status}）`;
 	if (/timeout|timed out/i.test(message)) return "请求超时，请检查网络与 Base URL";
 	if (/ECONNREFUSED|ENOTFOUND|fetch failed|network/i.test(message)) return "无法连接上游，请检查 Base URL";
-	return message;
+	return "上游调用失败，请检查模型配置后重试。";
 }
 
 async function run(

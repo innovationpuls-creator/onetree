@@ -1,0 +1,12 @@
+[Unit]
+Description=Check freshness of the latest OneTree offsite recovery point
+Wants=network-online.target
+After=network-online.target
+OnFailure=onetree-backup-alert.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/onetree/backup.env
+ExecStart=/opt/onetree/deploy/bin/check-offsite
+TimeoutStartSec=15min
+UMask=0077

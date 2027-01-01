@@ -4,12 +4,10 @@ import logging
 import os
 import re
 import socket
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from hashlib import sha1, sha256
 from ipaddress import ip_address
 from pathlib import Path
-from time import monotonic
 from typing import TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
@@ -47,6 +45,7 @@ from app.services.document_parser_service import (
 from app.services.section_index_service import invalidate_section_index
 from app.services.textbook_upload_storage import (
     clean_pending_upload,
+    ingestion_source,
     install_upload,
     lock_and_validate_upload_references,
     lock_upload_storage,
@@ -77,12 +76,6 @@ _TRANSLATION_CHUNK_CHAR_LIMIT = int(
 )
 _TRANSLATION_CHUNK_MAX_ATTEMPTS = int(
     os.getenv("TEXTBOOK_TRANSLATION_CHUNK_MAX_ATTEMPTS", "2")
-)
-_TRANSLATION_SECTION_MAX_WORKERS = int(
-    os.getenv("TEXTBOOK_TRANSLATION_SECTION_MAX_WORKERS", "6")
-)
-_TRANSLATION_JOB_TIMEOUT_SECONDS = int(
-    os.getenv("TEXTBOOK_TRANSLATION_JOB_TIMEOUT_SECONDS", "900")
 )
 _PLACEHOLDER_HOSTS = {
     "example.com",
@@ -233,7 +226,7 @@ def upsert_structured_textbook(
     for section in sections:
         section.textbook_id = textbook.textbook_id
         _ensure_section_original_content(section)
-        content_length = len(section.content_zh or "")
+        content_length = len(section.content_zh or section.content_original or "")
         if (
             section.content_char_count == 0
             or section.content_char_count != content_length
@@ -399,9 +392,7 @@ def confirm_textbook_source_result(
         title=source_result.title,
         original_title=source_result.original_title,
         language=source_result.language,
-        translated_language="zh"
-        if source_result.language == "en"
-        else source_result.language,
+        translated_language="",
         description=source_result.description,
         tags=source_result.tags,
         download_url=source_result.source_url,
@@ -446,11 +437,11 @@ def create_uploaded_textbook(
         title=title,
         original_title=title,
         language=language,
-        translated_language="zh" if language == "en" else language,
+        translated_language="",
         description=description,
         tags=tags,
-        download_url=str(stored_path),
-        file_asset_url=str(stored_path),
+        download_url=stored_path.name,
+        file_asset_url=stored_path.name,
         outline={},
         ingestion_status="not_started",
         outline_review_status="unreviewed",
@@ -461,7 +452,7 @@ def create_uploaded_textbook(
     register_pending_upload(session, stored_path)
     try:
         lock_upload_storage(session)
-        cleanup = session.get(TextbookUploadCleanup, str(stored_path))
+        cleanup = session.get(TextbookUploadCleanup, stored_path.name)
         if cleanup is None:
             raise ValueError("上传准备已过期，请重试。")
         session.add(textbook)
@@ -693,7 +684,12 @@ def _prepare_ingestion_source(
             session, job, block_reason, now
         )
     assert textbook is not None
-    source_url = textbook.download_url
+    try:
+        source_url = ingestion_source(textbook)
+    except ValueError as exc:
+        return mark_ingestion_job_failed_without_textbook_mutation(
+            session, job, str(exc), now
+        )
     source_language = textbook.language
     session.rollback()
     return source_url, source_language
@@ -745,7 +741,9 @@ def run_textbook_source_ingestion(
                     "section_id": section["section_id"],
                     "title": section["title"],
                     "content_original": original_content.strip(),
-                    "content_zh": content_text,
+                    "content_zh": content_text
+                    if source_language.lower().startswith("zh")
+                    else "",
                     "content_char_count": len(content_text),
                 }
             )
@@ -1035,6 +1033,7 @@ def _replace_textbook_ingestion_content(
     if block_reason is not None:
         raise TextbookIngestionBlockedError(block_reason)
     textbook.outline = outline
+    textbook.translated_language = ""
     textbook.content_revision += 1
     session.add(textbook)
     invalidate_section_index(session, textbook.textbook_id)
@@ -1072,56 +1071,6 @@ def _section_content_by_section_id_for_ingestion(
     }
 
 
-def _translate_english_sections_concurrently(
-    sections_to_translate: list[tuple[str, str]],
-    source_language: str,
-    user_uid: str | None = None,
-) -> dict[str, str]:
-    max_workers = max(
-        1,
-        min(_TRANSLATION_SECTION_MAX_WORKERS, len(sections_to_translate)),
-    )
-    timeout_seconds = max(1, _TRANSLATION_JOB_TIMEOUT_SECONDS)
-    executor = ThreadPoolExecutor(max_workers=max_workers)
-    future_by_section_id = {
-        executor.submit(
-            translate_section_content_to_zh,
-            original_content,
-            source_language,
-            user_uid,
-        ): section_id
-        for section_id, original_content in sections_to_translate
-    }
-    pending = set(future_by_section_id)
-    translated_by_section_id: dict[str, str] = {}
-    deadline = monotonic() + timeout_seconds
-    try:
-        while pending:
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                for future in pending:
-                    future.cancel()
-                raise TimeoutError("英文教材中文译写超时。")
-            done, pending = wait(
-                pending,
-                timeout=remaining,
-                return_when=FIRST_COMPLETED,
-            )
-            if not done:
-                for future in pending:
-                    future.cancel()
-                raise TimeoutError("英文教材中文译写超时。")
-            for future in done:
-                section_id = future_by_section_id[future]
-                translated = future.result()
-                if not _contains_cjk_text(translated):
-                    raise ValueError("英文教材缺少中文译写正文。")
-                translated_by_section_id[section_id] = translated
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-    return translated_by_section_id
-
-
 def _has_active_ingestion_job(session: Session, textbook_id: str) -> bool:
     return (
         session.exec(
@@ -1136,7 +1085,9 @@ def _has_active_ingestion_job(session: Session, textbook_id: str) -> bool:
     )
 
 
-def publish_textbook(session: Session, textbook_id: str) -> Textbook:
+def publish_textbook(
+    session: Session, textbook_id: str, *, expected_revision: int | None = None
+) -> Textbook:
     # Lock order for every writer: ingestion job -> textbook -> index state.
     locked_active_jobs = lock_ingestion_jobs_for_textbook(
         session, textbook_id, statuses=ACTIVE_INGESTION_JOB_STATUSES
@@ -1145,6 +1096,9 @@ def publish_textbook(session: Session, textbook_id: str) -> Textbook:
     if textbook is None:
         session.rollback()
         raise ValueError("教材不存在。")
+    if expected_revision is not None and textbook.content_revision != expected_revision:
+        session.rollback()
+        raise TextbookIngestionConflictError("教材已变化，请刷新并重新预览。")
     if textbook.student_availability_status == "archived":
         session.rollback()
         raise ValueError("已归档教材不能发布。")
@@ -1236,23 +1190,18 @@ def _validate_outline_and_content(
 ) -> None:
     parents = _validated_outline_parents(outline)
     if not parents:
-        raise ValueError("教材缺少中文目录。")
+        raise ValueError("教材缺少目录。")
     content_by_id = {row.section_id: row for row in content_rows}
     nonempty_ids = {
         row.section_id for row in content_rows if _section_available_content(row)
     }
     if not nonempty_ids:
-        raise ValueError("教材缺少中文正文。")
+        raise ValueError("教材缺少正文。")
     leaf_ids = parents.keys() - parents.values()
     if not leaf_ids.issubset(nonempty_ids):
-        raise ValueError("教材缺少完整中文正文。")
+        raise ValueError("教材缺少完整正文。")
     if content_by_id.keys() - parents.keys():
         raise ValueError("教材正文包含目录外的小节。")
-    if _textbook_requires_zh_translation(textbook) and any(
-        not _contains_cjk_text(content_by_id[section_id].content_zh)
-        for section_id in leaf_ids
-    ):
-        raise ValueError("英文教材缺少中文译写正文。")
 
 
 def _sync_section_titles(outline: dict, rows: list[TextbookSectionContent]) -> None:
@@ -1687,10 +1636,6 @@ def _get_ingestion_job(session: Session, job_id: str) -> KnowledgeBaseIngestionJ
     if job is None:
         raise ValueError("整理任务不存在。")
     return job
-
-
-def _textbook_requires_zh_translation(textbook: Textbook) -> bool:
-    return False
 
 
 def _textbook_language_requires_translation(language: str) -> bool:

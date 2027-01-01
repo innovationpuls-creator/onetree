@@ -1,4 +1,4 @@
-"""Per-chapter generation lease, held in memory by the gateway run that generates it.
+"""Database-backed chapter generation leases and process-local status.
 
 The gateway renews the lease every 30 seconds while the run is alive. A run that
 dies (gateway crash or redeploy) stops renewing, so the chapter frees itself after
@@ -6,9 +6,8 @@ dies (gateway crash or redeploy) stops renewing, so the chapter frees itself aft
 must present the lease id handed out at start, so a stale run can never overwrite a
 newer run's output or touch its lease.
 
-Note: ``_RUNNING`` lives in single-process memory. Lease enforcement assumes a
-single backend worker process; multi-worker or multi-replica deployments need a
-database-backed lease.
+The database row serializes admission and fences stale writes. _RUNNING is
+a local cache for in-process status and prompts, recovered during renewal.
 """
 
 from __future__ import annotations
@@ -16,7 +15,12 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from threading import Lock
+
+from sqlmodel import Session, select
+
+from app.models import ChapterGenerationLease
 
 # Four missed renewals (every 30s) before a silent run is considered gone.
 LEASE_TTL_SECONDS = 120
@@ -37,6 +41,7 @@ class CourseGenerationStatus:
     course_node_id: str
     chapter_section_id: str
     message: str
+    persisted: bool = False
     lease_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     renewed_at: float = field(default_factory=time.monotonic)
     section_weaknesses: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -88,6 +93,7 @@ def start_course_generation(
     chapter_section_id: str,
     *,
     section_weaknesses: dict[str, dict[str, str]] | None = None,
+    persisted: bool = False,
 ) -> CourseGenerationStatus:
     """Take the chapter lease; raises ``ValueError`` while a live run holds it."""
     key = (user_uid, course_node_id, chapter_section_id)
@@ -97,31 +103,42 @@ def start_course_generation(
         chapter_section_id=chapter_section_id,
         message="AI 正在生成本章教学内容。",
         section_weaknesses=section_weaknesses or {},
+        persisted=persisted,
     )
     with _LOCK:
         running = _RUNNING.get(key)
-        if running is not None and not running.expired(time.monotonic()):
+        if (
+            running is not None
+            and not (persisted and running.persisted)
+            and not running.expired(time.monotonic())
+        ):
             raise ValueError(BUSY_MESSAGE)
         _RUNNING[key] = status
     return status
 
 
 def renew_course_generation(
-    user_uid: str, course_node_id: str, chapter_section_id: str, lease_id: str
+    user_uid: str,
+    course_node_id: str,
+    chapter_section_id: str,
+    lease_id: str,
+    *,
+    recovered_weaknesses: dict[str, dict[str, str]] | None = None,
 ) -> bool:
-    """Keep this run's lease alive; ``False`` only when another live run holds it.
-
-    A free chapter (no lease, or an expired one) is taken back under the same id:
-    a backend restart forgets every lease, and that must not stop healthy runs.
-    """
+    """Absent leases can only be recovered from a matching, live database row."""
     key = (user_uid, course_node_id, chapter_section_id)
     now = time.monotonic()
     with _LOCK:
         running = _RUNNING.get(key)
-        if running is not None and running.lease_id == lease_id and lease_id:
+        if _is_active_lease(running, lease_id, now):
+            assert running is not None
             _RUNNING[key] = replace(running, renewed_at=now)
             return True
-        if running is not None and not running.expired(now):
+        if (
+            (running is not None and not running.persisted)
+            or not lease_id
+            or recovered_weaknesses is None
+        ):
             return False
         _RUNNING[key] = CourseGenerationStatus(
             user_uid=user_uid,
@@ -130,8 +147,10 @@ def renew_course_generation(
             message="AI 正在生成本章教学内容。",
             lease_id=lease_id,
             renewed_at=now,
+            section_weaknesses=recovered_weaknesses,
+            persisted=True,
         )
-    return True
+        return True
 
 
 def finish_course_generation(
@@ -148,14 +167,44 @@ def finish_course_generation(
 
 
 def get_course_generation_status(
-    user_uid: str, course_node_id: str, *, chapter_id: str | None = None
+    user_uid: str,
+    course_node_id: str,
+    *,
+    chapter_id: str | None = None,
+    session: Session | None = None,
 ) -> CourseGenerationStatus | None:
-    """Find a live course run, optionally scoped to one chapter."""
+    """The database decides for durable jobs, including after a process restart."""
+    if session is not None:
+        stmt = select(ChapterGenerationLease).where(
+            ChapterGenerationLease.user_uid == user_uid,
+            ChapterGenerationLease.course_id == course_node_id,
+            ChapterGenerationLease.expires_at
+            > datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+        if chapter_id is not None:
+            stmt = stmt.where(ChapterGenerationLease.chapter_id == chapter_id)
+        row = session.exec(
+            stmt.order_by(ChapterGenerationLease.chapter_id)
+            .limit(1)
+            .execution_options(populate_existing=True)
+        ).first()
+        if row is not None:
+            return CourseGenerationStatus(
+                user_uid=user_uid,
+                course_node_id=course_node_id,
+                chapter_section_id=row.chapter_id,
+                message="AI 正在生成本章教学内容。",
+                lease_id=row.lease_id,
+                section_weaknesses=row.section_weaknesses,
+                persisted=True,
+            )
+
     now = time.monotonic()
     with _LOCK:
         for (running_user, running_course, chapter), status in _RUNNING.items():
             if (
-                running_user == user_uid
+                (session is None or not status.persisted)
+                and running_user == user_uid
                 and running_course == course_node_id
                 and (chapter_id is None or chapter == chapter_id)
                 and not status.expired(now)

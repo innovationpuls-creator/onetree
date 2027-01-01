@@ -754,6 +754,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	"/api/admin/knowledge-base/sources/{source_id}": {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		/** Revise Admin Source */
+		put: operations["revise_admin_source_api_admin_knowledge_base_sources__source_id__put"];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	"/api/admin/knowledge-base/textbooks": {
 		parameters: {
 			query?: never;
@@ -4426,6 +4443,41 @@ export interface operations {
 			};
 		};
 	};
+	revise_admin_source_api_admin_knowledge_base_sources__source_id__put: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				source_id: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				"application/json": components["schemas"]["KnowledgeSourceCreateRequest"];
+			};
+		};
+		responses: {
+			/** @description Successful Response */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["KnowledgeSourceRead"];
+				};
+			};
+			/** @description Validation Error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["HTTPValidationError"];
+				};
+			};
+		};
+	};
 	admin_textbooks_api_admin_knowledge_base_textbooks_get: {
 		parameters: {
 			query?: never;
@@ -4512,7 +4564,9 @@ export interface operations {
 	};
 	publish_admin_textbook_api_admin_knowledge_base_textbooks__textbook_id__publish_post: {
 		parameters: {
-			query?: never;
+			query: {
+				expected_revision: number;
+			};
 			header?: never;
 			path: {
 				textbook_id: string;
@@ -4578,7 +4632,9 @@ export interface operations {
 	};
 	unpublish_admin_textbook_api_admin_knowledge_base_textbooks__textbook_id__unpublish_post: {
 		parameters: {
-			query?: never;
+			query: {
+				expected_revision: number;
+			};
 			header?: never;
 			path: {
 				textbook_id: string;
@@ -4609,7 +4665,9 @@ export interface operations {
 	};
 	delete_admin_textbook_api_admin_knowledge_base_textbooks__textbook_id__delete: {
 		parameters: {
-			query?: never;
+			query: {
+				expected_revision: number;
+			};
 			header?: never;
 			path: {
 				textbook_id: string;

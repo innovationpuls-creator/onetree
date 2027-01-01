@@ -480,10 +480,7 @@ def test_run_textbook_source_ingestion_preserves_original_section_content(
         stored_section.content_original
         == "Arrays are a simple data structure from the original textbook."
     )
-    assert (
-        stored_section.content_zh
-        == "Arrays are a simple data structure from the original textbook."
-    )
+    assert stored_section.content_zh == ""
 
 
 def test_run_textbook_source_ingestion_keeps_english_sections_without_translation(
@@ -560,10 +557,7 @@ def test_run_textbook_source_ingestion_keeps_english_sections_without_translatio
         "Agents act in environments.",
         "Environments provide observations.",
     }
-    assert {section.content_zh for section in stored_sections} == {
-        "Agents act in environments.",
-        "Environments provide observations.",
-    }
+    assert {section.content_zh for section in stored_sections} == {""}
 
 
 def test_run_textbook_source_ingestion_allows_english_textbook_content(
@@ -635,7 +629,7 @@ def test_run_textbook_source_ingestion_allows_english_textbook_content(
     assert stored_textbook.ingestion_status == "ready_for_outline_review"
     assert len(stored_sections) == 1
     assert stored_sections[0].content_original == "Arrays store elements by index."
-    assert stored_sections[0].content_zh == "Arrays store elements by index."
+    assert stored_sections[0].content_zh == ""
 
 
 def test_run_textbook_source_ingestion_fails_when_section_content_is_incomplete(

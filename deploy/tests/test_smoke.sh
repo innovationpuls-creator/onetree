@@ -93,6 +93,16 @@ header_file_contains() {
     return 1
 }
 
+if [[ "$NGINX_CONFIG_MODE" == production ]]; then
+    [[ "$url" != *"$PUBLIC_IPV4"* ]] || exit 108
+    if [[ -z "$connect_to" ]]; then
+        [[ "$url" == https://onetree.chat/ && "$head_request" == 1 && "$header_count" == 0 ]] || exit 109
+        printf 'public-domain\n' >> "$CURL_LOG"
+        [[ "$FAIL_STEP" != public-domain ]] || exit 61
+        exit 0
+    fi
+    PUBLIC_IPV4=onetree.chat
+fi
 expected_https_connect="${PUBLIC_IPV4}:443:nginx:443"
 expected_http_connect="${PUBLIC_IPV4}:80:nginx:80"
 if [[ "$url" == https://* ]]; then
@@ -100,15 +110,6 @@ if [[ "$url" == https://* ]]; then
         "X-OneTree-Maintenance-Bypass: ${MAINTENANCE_BYPASS_TOKEN}" || exit 106
 fi
 case "$url" in
-    "https://onetree.chat/")
-        [[ -z "$connect_to" ]] || exit 108
-        if (( head_request == 1 )); then
-            printf 'public-domain\n' >> "$CURL_LOG"
-            [[ "$FAIL_STEP" != "public-domain" ]] || exit 61
-        else
-            exit 109
-        fi
-        ;;
     "https://${PUBLIC_IPV4}/")
         [[ "$connect_to" == "$expected_https_connect" ]] || exit 92
         if (( head_request == 1 )); then

@@ -421,7 +421,7 @@ export async function runResourceAgent(input: ResourceAgentInput): Promise<Resou
 			if (error instanceof GatewayError && error.errorCode === "MODEL_OAUTH_EXPIRED") throw error;
 			if (signal.aborted) throw error;
 			const phase = error instanceof SectionStageError ? error.phase : "markdown";
-			const reason = error instanceof Error ? error.message : String(error);
+			const reason = error instanceof SectionStageError ? error.message : error instanceof GatewayError ? error.detail : "生成失败，请稍后重试。";
 			const message = `小节 ${section.section_id} 的${PHASE_AGENT[phase].label}生成失败：${reason}`.slice(0, 300);
 			failed.push({ sectionId: section.section_id, phase, reason });
 			try {

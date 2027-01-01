@@ -58,7 +58,7 @@ it.each(["code", "short_answer"])("passes the full %s answer to the model", asyn
 		choice,
 		{ ...short, type, starter_code: "def solve():\n    pass", source_section_id: "1.1" },
 		short,
-	], [], [], new Set(["1.1"]));
+	], [], undefined, new Set(["1.1"]));
 	if (!verdict.ok) throw new Error(verdict.issues.join("，"));
 	vi.mocked(runAgent).mockImplementation(async ({ tools }) => {
 		await tools[0]!.execute("grade", { score: "35", feedback: "正确。" });
@@ -130,4 +130,27 @@ it.each(["0", "35"])("accepts boundary integer grading score %j", async (validSc
 		answers: { q1: "A", q2: "作答内容", q3: "" },
 	});
 	expect(result.question_results[1]?.score).toBe(Number(validScore));
+});
+
+
+it("preserves opaque option IDs and rejects knowledge points absent from the list", () => {
+ const question = { ...choice, options: [{ option_id: "a:1", text: "甲" }, { option_id: "b:2", text: "乙" }], correct_option_id: "a:1" };
+ const result = validateQuiz([question, short, short], []);
+ expect(result.ok && result.questions[0]?.correct_option_id).toBe("a:1");
+ expect(validateQuiz([question, { ...short, knowledge_point_ids: ["unknown"] }, short], []).ok).toBe(false);
+});
+
+
+it("grades opaque option IDs with exact case", async () => {
+ const verdict = validateQuiz([{ ...choice, options: [{ option_id: "a:1", text: "甲" }, { option_id: "A:1", text: "乙" }], correct_option_id: "a:1" }, short, short], []);
+ if (!verdict.ok) throw new Error(verdict.issues.join(";"));
+ for (const [answer, score] of [["a:1", 30], ["A:1", 0], [" a:1 ", 0]] as const) {
+  const result = await gradeQuiz(runtime, { user_uid: "student", questions: verdict.questions, answers: { q1: answer } });
+  expect(result.question_results[0]?.score).toBe(score);
+ }
+});
+
+
+it("rejects a source ID when no source section exists", () => {
+ expect(validateQuiz([{ ...choice, source_section_id: "invented" }, short, short], [], []).ok).toBe(false);
 });

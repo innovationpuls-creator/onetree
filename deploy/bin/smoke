@@ -72,10 +72,12 @@ maintenance_header_file="$temp_dir/maintenance.header"
 printf 'X-OneTree-Maintenance-Bypass: %s\n' "$MAINTENANCE_BYPASS_TOKEN" \
     > "$maintenance_header_file" || fail "maintenance bypass header"
 
-https_url="https://${PUBLIC_IPV4}"
-http_url="http://${PUBLIC_IPV4}"
-https_connect="${PUBLIC_IPV4}:443:${connect_host}:443"
-http_connect="${PUBLIC_IPV4}:80:${connect_host}:80"
+origin="$PUBLIC_IPV4"
+if [[ "$check_public_domain" -eq 1 ]]; then origin=onetree.chat; fi
+https_url="https://${origin}"
+http_url="http://${origin}"
+https_connect="${origin}:443:${connect_host}:443"
+http_connect="${origin}:80:${connect_host}:80"
 curl_common=(
     --fail
     --silent
@@ -85,11 +87,15 @@ curl_common=(
 )
 
 if [[ "$check_public_domain" -eq 1 ]]; then
-    if ! curl "${curl_common[@]}" \
-        --head \
-        --output /dev/null \
-        --header "@${maintenance_header_file}" \
-        "https://onetree.chat/"; then
+    if [[ "${ONETREE_DOM_REQUIRED:-0}" == 1 ]]; then
+        curl "${curl_common[@]}" --head --output /dev/null \
+            --connect-to "${PUBLIC_IPV4}:443:${connect_host}:443" \
+            "https://${PUBLIC_IPV4}/" || fail "DOM HTTPS"
+    fi
+    # The external listener may return 503 during maintenance. Only test
+    # certificate trust here. Authenticated checks use the internal listener.
+    if ! curl --silent --show-error --connect-timeout 5 --max-time 15 \
+        --head --output /dev/null "https://onetree.chat/"; then
         fail "public domain TLS"
     fi
 fi

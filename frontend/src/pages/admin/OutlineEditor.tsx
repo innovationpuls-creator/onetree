@@ -323,7 +323,7 @@ export function OutlineEditor({
 							const titleText = activeSectionOutline?.title || "未命名小节";
 							const contentText = activeSectionContent
 								? (
-										activeSectionContent.content_zh ||
+										activeSectionContent.content_zh.trim() ||
 										activeSectionContent.content_original ||
 										""
 									).trim()

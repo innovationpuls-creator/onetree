@@ -54,7 +54,7 @@ export function internalAiRoutes(deps: { runtime: ModelRuntime }) {
 		const body = await jsonBody(c.req.raw);
 		const uid = requireUid(body);
 		if (typeof body.content !== "string" || !body.content.trim()) throw new GatewayError(422, undefined, "content 不能为空");
-		return c.json(await translateChunk(deps.runtime, { user_uid: uid, content: body.content }));
+		return c.json(await translateChunk(deps.runtime, { user_uid: uid, content: body.content }, c.req.raw.signal));
 	});
 	return app;
 }

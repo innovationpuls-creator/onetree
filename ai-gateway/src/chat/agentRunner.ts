@@ -104,7 +104,7 @@ function assertNoModelFailure(handle: AgentStreamHandle, messages: AgentMessage[
 	if (!last || (last.stopReason !== "error" && last.stopReason !== "aborted")) return;
 	const failure = handle.lastFailure;
 	if (failure?.kind === "oauth") throw modelOAuthExpired(failure.provider);
-	throw upstreamModelError(`模型调用失败：${(last.errorMessage ?? failure?.message ?? "未知错误").slice(0, 200)}`);
+	throw upstreamModelError("模型调用失败，请稍后重试。");
 }
 
 export async function runAgent(input: AgentRunInput): Promise<AgentRunResult> {

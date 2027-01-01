@@ -113,11 +113,12 @@ class SaveOutlinesPayload(BaseModel):
 class ReportEvidencePayload(BaseModel):
     tool: str
     evidence_id: str
+    cursor: str | None = Field(default=None, max_length=48)
 
 
 class ReportValidatePayload(BaseModel):
     narrative: dict
-    details: dict[str, str] = Field(default_factory=dict)
+    details: dict[str, str] = Field(default_factory=dict, max_length=6)
 
 
 class QuizMaterialPayload(BaseModel):
@@ -598,8 +599,11 @@ def create_internal_router(  # noqa: C901
     def generation_renew(
         user_uid: str, course_id: str, chapter_id: str, payload: RenewPayload
     ) -> dict:
-        return resource_service.renew_generation(
-            user_uid, course_id, chapter_id, payload.lease_id
+        return _resource_call(
+            user_uid,
+            lambda s: resource_service.renew_generation(
+                s, user_uid, course_id, chapter_id, payload.lease_id
+            ),
         )
 
     @router.post(_RES + "/sections/{section_id}/markdown/prompt")
@@ -746,7 +750,7 @@ def create_internal_router(  # noqa: C901
         return _resource_call(
             user_uid,
             lambda s: forest_ai_service.report_evidence(
-                s, user_uid, payload.tool, payload.evidence_id
+                s, user_uid, payload.tool, payload.evidence_id, payload.cursor
             ),
         )
 

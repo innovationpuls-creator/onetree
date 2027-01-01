@@ -72,7 +72,7 @@ def validate_snapshot_directory(snapshot_directory: Path) -> dict[str, Any]:
         manifest = json.loads(
             (snapshot_directory / "manifest.json").read_text(encoding="utf-8")
         )
-        _validate_manifest(manifest)
+        validate_snapshot_manifest(manifest)
         for name in DATA_MEMBERS:
             metadata = manifest["files"][name]
             path = snapshot_directory / name
@@ -158,7 +158,7 @@ def reject_symlink_backup_paths(uploads_source: Path, snapshot_root: Path) -> No
         raise SnapshotValidationError("教材源与快照根目录不得是 symlink")
 
 
-def _validate_manifest(manifest: object) -> None:
+def validate_snapshot_manifest(manifest: object) -> None:
     serialized = json.dumps(manifest, ensure_ascii=False)
     if any(name in serialized for name in FORBIDDEN_SECRET_NAMES):
         raise SnapshotValidationError("manifest 不得包含 secret 配置名")

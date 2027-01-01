@@ -350,7 +350,7 @@ def _requested_rebuild_impact(
         return None
     if get_user_course_knowledge_outline(session, user_uid, course_id) is None:
         return None
-    if get_course_generation_status(user_uid, course_id) is not None:
+    if get_course_generation_status(user_uid, course_id, session=session) is not None:
         raise OutlineSourceError(GENERATION_RUNNING)
     return _rebuild_impact(session, user_uid, course, path_version)
 
@@ -469,7 +469,7 @@ def _rebuild_outline(
         kept = {k: existing[k] for k in SECTION_GENERATED_ASSET_KEYS if k in existing}
         return {**outline, **kept}
     course_id = str(outline["course_id"])
-    if get_course_generation_status(user_uid, course_id) is not None:
+    if get_course_generation_status(user_uid, course_id, session=session) is not None:
         raise PathChangedError(GENERATION_RUNNING)
     course = {
         "course_node_id": course_id,

@@ -442,7 +442,8 @@ export interface BackendClient {
 		userUid: string,
 		tool: string,
 		evidenceId: string,
-	): Promise<{ ok: true; text: string } | { ok: false; issue: string }>;
+		cursor?: string,
+	): Promise<{ ok: true; text: string; detail_id?: string } | { ok: false; issue: string }>;
 	validateReport(
 		userUid: string,
 		narrative: unknown,
@@ -707,10 +708,10 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
 			),
 		getReportContext: (userUid) =>
 			request<ReportContextView>(`/internal/canopy/${encodeURIComponent(userUid)}/report-context`, { timeoutMs: 30_000 }),
-		readReportEvidence: (userUid, tool, evidenceId) =>
+		readReportEvidence: (userUid, tool, evidenceId, cursor) =>
 			request(`/internal/canopy/${encodeURIComponent(userUid)}/report-evidence`, {
 				method: "POST",
-				body: { tool, evidence_id: evidenceId },
+				body: { tool, evidence_id: evidenceId, cursor },
 				timeoutMs: 30_000,
 			}),
 		validateReport: (userUid, narrative, details) =>

@@ -60,7 +60,7 @@ const filled = (value: string | undefined | null) =>
 /** 没聊到的字段如实写"还没聊到"，不替学生编一句"一帆风顺，暂无阻碍"。 */
 function FieldValue({ value }: { value: string }) {
 	return filled(value) ? (
-		<>{value}</>
+		value
 	) : (
 		<span className="overlay-placeholder">还没聊到</span>
 	);

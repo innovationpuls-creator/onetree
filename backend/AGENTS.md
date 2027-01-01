@@ -1,6 +1,6 @@
 # Backend AGENTS.md
 
-FastAPI + SQLModel + PostgreSQL 18。这里不调用模型，也没有 LangGraph 或 LangChain；要改提示词、Agent 或工具，去 `ai-gateway/`。
+FastAPI + SQLModel + PostgreSQL 18。模型调用和 Agent 编排只在 `ai-gateway/`。通常由网关维护提示词。课程资源是现有例外，后端 `resource_service.py` 使用 `app/orchestration/agents/` 模板拼装教材证据、教学规则和动画要求，通过内部接口交给网关调用。不要在两端复制模板。
 
 ## 数据库会话
 
@@ -21,8 +21,8 @@ FastAPI + SQLModel + PostgreSQL 18。这里不调用模型，也没有 LangGraph
 
 ## 测试
 
-- 测试连接 `DATABASE_URL`（默认本机的 `mutiagent` 库），每个用例使用独立的 `test_*` schema，写法见 `tests/postgres.py`。不要改用 SQLite，也不要直接写 `public`。
-- **不要对同一个数据库同时跑两个 pytest**：每次开始和结束时都会清掉所有 `test_*` schema，会互相破坏。
+- 用 `TEST_DATABASE_URL` 显式指定独立测试库，或将 `DATABASE_URL` 指向以 `_test` 结尾的库。每次运行分配带有运行编号和所有权标记的 `onetree_pytest_*` schema，见 `tests/postgres.py`。使用 PostgreSQL 18，不直接写 public。
+- 同一库不要同时启动两次 pytest。常规用例可用 xdist 并行，单独串行执行 `tests/deployment/test_migration_manifest.py` 的进程信号测试。
 - 测试里用假的网关和嵌入服务，不请求真实模型。
 
 ## 其他

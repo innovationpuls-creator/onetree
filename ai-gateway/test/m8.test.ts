@@ -42,7 +42,7 @@ const MATERIAL = { user_uid: CHAT_USER, chapter_id: "1", chapter_title: "进程�
 describe("quiz validator", () => {
 	it("accepts the contract and rejects each violation", () => {
 		const coded = new Set(["1.2"]);
-		expect(validateQuiz(GOOD.questions, ["kp1"], [], coded).ok).toBe(true);
+		expect(validateQuiz(GOOD.questions, ["kp1"], ["1.1", "1.2"], coded).ok).toBe(true);
 		const issues = (raw: unknown, kps = ["kp1"]) => {
 			const r = validateQuiz(raw, kps, [], coded);
 			return r.ok ? [] : r.issues.join("|");
@@ -410,6 +410,22 @@ describe("AC-4 growth report", () => {
 		expect(h.backend.report.validations[0]!.details["quiz:q1"]).toContain("循环边界");
 		expect(res.frames.at(-1)!.data.overview).toContain("1 次");
 	});
+	it("keeps both quiz excerpts for revalidation and passes the field cursor", async () => {
+		const read = vi.spyOn(h.backend, "readReportEvidence")
+			.mockResolvedValueOnce({ ok: true, text: '{"next_cursor":"a0q0.165"}' })
+			.mockResolvedValueOnce({ ok: true, text: "答卷后文", detail_id: "page:a0q0.165:quiz:q1" });
+		h.primary.queue.push(
+			{ tool: "read_quiz", args: { evidence_id: "quiz:q1" } },
+			{ tool: "read_quiz", args: { evidence_id: "quiz:q1", cursor: "a0q0.165" } },
+			{ tool: "submit_growth_report", args: NARRATIVE },
+		);
+		await report();
+		expect(read).toHaveBeenLastCalledWith(CHAT_USER, "read_quiz", "quiz:q1", "a0q0.165");
+		expect(h.backend.report.validations[0]?.details).toEqual({
+			"quiz:q1": '{"next_cursor":"a0q0.165"}',
+			"page:a0q0.165:quiz:q1": "答卷后文",
+		});
+	});
 	it("caps evidence reads at 6", async () => {
 		for (let i = 0; i < 8; i++) h.primary.queue.push({ tool: "read_quiz", args: { evidence_id: "quiz:q1" } });
 		h.primary.queue.push({ tool: "submit_growth_report", args: NARRATIVE });
@@ -526,4 +542,39 @@ describe("knowledge-base admin agent (tools, not a fixed pipeline)", () => {
 		const res = await ask(adminApp(), CHAT_USER);
 		expect(res.status).toBe(403);
 	});
+});
+
+
+it("redacts upstream diagnostics from JSON, SSE and logs and returns request IDs", async () => {
+ const logs: string[] = [];
+ const app = createApp({ config: testConfig(), backend: h.backend, logSink: line => logs.push(line) });
+ h.primary.script.push(400);
+ const json = await app.request("/internal/ai/kb/translate-chunk", { method: "POST", headers: { "Content-Type": "application/json", "X-Internal-Token": INTERNAL_TOKEN }, body: JSON.stringify({ user_uid: CHAT_USER, content: "example" }) });
+ const body = await json.text();
+ expect(json.status).toBe(502);
+ expect(body).toContain("MODEL_UPSTREAM_ERROR");
+ expect(body).not.toContain("TEST_UPSTREAM_MARKER");
+ expect(json.headers.get("X-Request-ID")).toBeTruthy();
+ h.primary.script.push(400);
+ const token = await signToken(CHAT_USER);
+ const stream = await app.request("/api/forest/ai/stream", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ course_node_id: "course-os", chapter_id: "1", quiz_id: "quiz-1", message: "提示", active_question_context: {} }) });
+ const frames = await stream.text();
+ expect(frames).toContain("forest_error");
+ expect(frames).toContain("MODEL_UPSTREAM_ERROR");
+ expect(frames).not.toContain("TEST_UPSTREAM_MARKER");
+ expect(stream.headers.get("X-Request-ID")).toBeTruthy();
+ expect(logs.join("\n")).not.toContain("TEST_UPSTREAM_MARKER");
+});
+
+
+it("ignores client grading when no quiz ID is present", async () => {
+ h.backend.forest.material.submitted = true;
+ h.primary.queue.push({ text: "先梳理思路。" });
+ const token = await signToken(CHAT_USER);
+ const res = await h.app.request("/api/forest/ai/stream", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ course_node_id: "course-os", chapter_id: "1", message: "解释", active_question_context: { question: { prompt: "题目" }, grading_result: { summary: "CLIENT_FAKE_GRADE" } } }) });
+ expect((await res.text())).toContain("forest_ai_completed");
+ const prompt = String(h.primary.requests[0]?.body.messages[0].content);
+ expect(prompt).toContain("苏格拉底");
+ expect(prompt).not.toContain("CLIENT_FAKE_GRADE");
+ expect(h.toolNames()).not.toContain("read_quiz_detail");
 });

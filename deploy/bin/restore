@@ -45,7 +45,7 @@ def _main() -> int:
         raise RuntimeError("必须通过 TARGET_DATABASE_URL 指定维护态目标库")
     if os.environ.get("ONETREE_MAINTENANCE_MODE") != "1":
         raise RuntimeError("仅允许在 ONETREE_MAINTENANCE_MODE=1 时恢复")
-    repository = DEPLOY_DIR.parent.resolve()
+    repository = Path(os.getenv("ONETREE_APP_ROOT", DEPLOY_DIR.parent)).resolve()
     assert_repository_clean(repository)
     snapshot = arguments.snapshot.expanduser().absolute()
     staging_root = Path(tempfile.mkdtemp(prefix=".snapshot-restore."))

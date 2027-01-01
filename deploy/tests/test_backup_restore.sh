@@ -232,6 +232,42 @@ with create_engine(os.environ["DATABASE_URL"]).begin() as connection:
     connection.exec_driver_sql("INSERT INTO restore_sentinel VALUES ('untouched')")
 PY
 
+# Restore through a real, private, encrypted restic repository. Feed the
+# downloaded snapshot into the normal database and upload restore below.
+(
+  unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND
+  export RESTIC_REPOSITORY="$TMP_DIR/restic-test" RESTIC_PASSWORD_FILE="$TMP_DIR/restic-key"
+  export RESTIC_CACHE_DIR="$TMP_DIR/restic-cache"
+  (umask 077; openssl rand -hex 32 > "$RESTIC_PASSWORD_FILE")
+  restic init >/dev/null
+  check_offsite() {
+    uv --directory "$BACKEND_DIR" run --no-env-file python "$REPO_ROOT/deploy/bin/check-offsite" "$@"
+  }
+  if check_offsite >"$TMP_DIR/missing" 2>&1; then exit 1; fi
+  grep -q "没有 OneTree 备份" "$TMP_DIR/missing"
+  SNAPSHOT="$(cd "$SNAPSHOT" && pwd -P)"
+  restic backup --tag onetree --tag "${SNAPSHOT##*/}" "$SNAPSHOT" >/dev/null
+  check_offsite --restore-to "$TMP_DIR/downloaded"
+  diff -qr "$SNAPSHOT" "$TMP_DIR/downloaded"
+  if check_offsite --restore-to "$TMP_DIR/downloaded" >"$TMP_DIR/duplicate" 2>&1; then exit 1; fi
+  grep -q "恢复目录已存在" "$TMP_DIR/duplicate"
+  # Uploading an older recovery point today must not make it fresh.
+  id=20000101T000000.000000Z
+  cp -R "$SNAPSHOT" "$TMP_DIR/$id"
+  python3 - "$TMP_DIR/$id/manifest.json" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+manifest=json.loads(p.read_text())
+manifest["timestamp_utc"]="2000-01-01T00:00:00Z"
+p.write_text(json.dumps(manifest))
+PY
+  restic backup --tag onetree --tag "$id" "$TMP_DIR/$id" >/dev/null
+  if check_offsite >"$TMP_DIR/stale" 2>&1; then exit 1; fi
+  grep -q "超过 24 小时" "$TMP_DIR/stale"
+  echo 'restic recovery and freshness checks passed'
+)
+SNAPSHOT="$TMP_DIR/downloaded"
 TAMPERED="$TMP_DIR/tampered"
 cp -R "$SNAPSHOT" "$TAMPERED"
 printf '%s\n' 'tampered' >> "$TAMPERED/database.dump"

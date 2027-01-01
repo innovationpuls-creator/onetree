@@ -31,7 +31,7 @@ QUESTIONS = [
         "question_id": "q1",
         "type": "single_choice",
         "prompt": "选择答案",
-        "options": [{"option_id": "A", "text": "正确"}],
+        "options": [{"option_id": "A", "text": "甲"}, {"option_id": "B", "text": "乙"}],
         "correct_option_id": "A",
         "points": 100,
     }
@@ -294,7 +294,7 @@ def test_recovery_migration_preserves_unknown_historical_version(tmp_path):
     config.set_main_option("script_location", str(backend / "migrations"))
     config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.stamp(config, "0004_worker_heartbeats")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0005_quiz_submission_recovery")
     with engine.connect() as connection:
         row = (
             connection.execute(text("SELECT * FROM chapterquizattempt"))

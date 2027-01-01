@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlmodel import Session, select
 
 from app.core.config import DEFAULT_INTERNAL_API_TOKEN
@@ -38,7 +37,9 @@ def ctx(tmp_path: Path):
     url = postgresql_test_url(tmp_path, "student-state")
     client = TestClient(create_app(database_url=url))
     token, uid = _register(client)
-    return client, create_engine(url), uid, {"Authorization": f"Bearer {token}"}
+    from app.database import build_engine
+
+    return client, build_engine(url), uid, {"Authorization": f"Bearer {token}"}
 
 
 def _put_profile(engine, uid: str, profile: dict) -> None:

@@ -114,8 +114,47 @@ def prepare_submission(
             status_code=409, detail="题目已更新，请重新进入测验；原草稿仍保留在本机"
         )
     validate_quiz_context(session, uid, quiz)
+    _validate_answer_shape(quiz.questions, payload.answers)
     _validate_written_answer_lengths(quiz.questions, payload.answers)
     return quiz.questions, version
+
+
+def _validate_answer_shape(questions: list, answers: dict) -> None:
+    from app.schemas import _validate_image_attachment
+
+    by_id = {q["question_id"]: q for q in questions}
+    if answers.keys() - by_id.keys():
+        raise HTTPException(422, "答案中包含未知题号，请重新加载测验")
+    for qid, answer in answers.items():
+        q = by_id[qid]
+        if answer is None or answer == "":
+            continue
+        if q["type"] == "image_upload" and isinstance(answer, dict):
+            if set(answer) - {
+                "file_name",
+                "mime_type",
+                "data_url",
+                "description",
+                "text",
+            } or any(not isinstance(v, str) for v in answer.values()):
+                raise HTTPException(422, f"{qid} 图片答案格式错误")
+            if data := answer.get("data_url"):
+                try:
+                    _validate_image_attachment(data)
+                except ValueError as exc:
+                    raise HTTPException(422, f"{qid} {exc}") from exc
+            continue
+        if not isinstance(answer, str):
+            raise HTTPException(422, f"{qid} 答案应为文本")
+        if q["type"] == "single_choice" and not _valid_option(q, answer):
+            raise HTTPException(422, f"{qid} 选择的选项无效")
+
+
+def _valid_option(question: dict, answer: str) -> bool:
+    from app.orchestration.agents.quiz import _normalize_options
+
+    options = _normalize_options(question.get("options"))
+    return sum(o["option_id"] == answer for o in options) == 1
 
 
 def _validate_written_answer_lengths(questions: list, answers: dict) -> None:

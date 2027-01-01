@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Check the latest OneTree recovery point without touching the live database."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from backup_manifest import validate_snapshot_directory, validate_snapshot_manifest
+from migration_manifest import DATA_MEMBERS
+
+
+def check(destination: Path | None) -> None:
+    snapshots = json.loads(
+        subprocess.check_output(["restic", "snapshots", "--json", "--tag", "onetree"])
+    )
+    if not snapshots:
+        raise ValueError("没有 OneTree 备份")
+    newest = max(snapshots, key=lambda item: datetime.fromisoformat(item["time"]))
+    snapshot = newest["id"]
+    (source,) = newest["paths"]
+    name = Path(source).name
+    if (
+        not re.fullmatch(r"[a-f0-9]{64}", snapshot)
+        or not re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z", name)
+        or not Path(source).is_absolute()
+        or name not in newest["tags"]
+    ):
+        raise ValueError("快照标记与备份目录不一致")
+
+    def dump(member: str) -> list[str]:
+        return ["restic", "dump", snapshot, f"{source}/{member}"]
+
+    raw = subprocess.check_output(dump("manifest.json"))
+    manifest = json.loads(raw)
+    validate_snapshot_manifest(manifest)
+    # Restic upload time can be hours later than the actual database backup.
+    created = datetime.fromisoformat(manifest["timestamp_utc"])
+    age = datetime.now(UTC) - created
+    if not timedelta(minutes=-5) <= age <= timedelta(hours=24):
+        raise ValueError("最近一次备份已超过 24 小时或时间异常")
+    if destination is not None:
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("恢复目录已存在")
+        with TemporaryDirectory(dir=destination.parent) as tmp:
+            folder = Path(tmp) / name
+            folder.mkdir(mode=0o700)
+            (folder / "manifest.json").write_bytes(raw)
+            for member in sorted(DATA_MEMBERS):
+                with (folder / member).open("xb") as output:
+                    subprocess.run(dump(member), stdout=output, check=True)
+            validate_snapshot_directory(folder)
+            folder.rename(destination)
+    print(f"OneTree {name}  {manifest['git_commit']}  {created.isoformat()}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--restore-to", type=Path, help="下载并验证到不存在的新目录")
+    os.umask(0o077)
+    try:
+        check(parser.parse_args().restore_to)
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"备份核验失败 — {exc}")

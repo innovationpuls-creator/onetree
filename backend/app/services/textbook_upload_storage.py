@@ -35,7 +35,24 @@ def lock_upload_storage(session: Session) -> None:
 def _local_path(value: str) -> Path | None:
     if not value or "://" in value or "\x00" in value:
         return None
+    if _UPLOAD_NAME.fullmatch(value) and Path(value).name == value:
+        return upload_root() / value
     return Path(value)
+
+
+def ingestion_source(textbook: Textbook) -> str:
+    """Resolve only the owned, single-component key of an uploaded book."""
+    value = textbook.download_url
+    path = _local_path(value)
+    if path is None or not _UPLOAD_NAME.fullmatch(path.name):
+        return value
+    if (
+        not path.name.startswith(f"{textbook.textbook_id}-")
+        or path.parent != upload_root()
+        or path.is_symlink()
+    ):
+        raise ValueError("教材上传文件不属于当前教材或目录。")
+    return str(path)
 
 
 def _resolved(path: Path) -> Path | None:
@@ -81,7 +98,7 @@ def lock_and_validate_upload_references(session: Session, textbook: Textbook) ->
 def register_pending_upload(session: Session, path: Path) -> None:
     session.add(
         TextbookUploadCleanup(
-            path=str(path), available_at=datetime.now(timezone.utc) + _RETRY_DELAY
+            path=path.name, available_at=datetime.now(timezone.utc) + _RETRY_DELAY
         )
     )
     session.commit()
@@ -100,7 +117,7 @@ def enqueue_deleted_uploads(session: Session, textbook: Textbook) -> set[Path]:
     for path in paths:
         session.merge(
             TextbookUploadCleanup(
-                path=str(path), available_at=datetime.now(timezone.utc)
+                path=path.name, available_at=datetime.now(timezone.utc)
             )
         )
     return paths
@@ -126,7 +143,10 @@ def _clean_pending_upload(session: Session, path: Path | None) -> None:
             session.rollback()
             return
     else:
-        statement = statement.where(TextbookUploadCleanup.path == str(path))
+        keys = [str(path)]
+        if path.parent == upload_root():
+            keys.append(path.name)
+        statement = statement.where(TextbookUploadCleanup.path.in_(keys))
 
     lock_upload_storage(session)
     pending = session.exec(
@@ -137,7 +157,10 @@ def _clean_pending_upload(session: Session, path: Path | None) -> None:
         return
 
     try:
-        cleaned = _remove_unreferenced_upload(session, Path(pending.path))
+        candidate = _local_path(pending.path)
+        cleaned = candidate is not None and _remove_unreferenced_upload(
+            session, candidate
+        )
     except OSError:
         cleaned = False
         logger.exception("textbook_upload_unlink_failed")

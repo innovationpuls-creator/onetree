@@ -301,10 +301,10 @@ export function SlotSection() {
 																	aria-label={`上移 ${refKey(ref)}`}
 																	onClick={() => {
 																		const next = [...chain];
-																		[next[index - 1], next[index]] = [
-																			next[index]!,
-																			next[index - 1]!,
-																		];
+																		const previous = next[index - 1];
+																		if (!previous || !next[index]) return;
+																		next[index - 1] = next[index];
+																		next[index] = previous;
 																		setBinding(scene.id, {
 																			fallback_chain: next,
 																		});

@@ -338,7 +338,7 @@ export async function runOutlineAgent(input: OutlineAgentInput): Promise<Outline
 			if (error instanceof GatewayError && error.errorCode === "MODEL_OAUTH_EXPIRED") throw error;
 			if (input.signal?.aborted) throw error;
 			done += 1;
-			failures.push({ courseName: course.course_name, reason: error instanceof Error ? error.message : String(error) });
+			failures.push({ courseName: course.course_name, reason: error instanceof GatewayError ? error.detail : "生成失败，请稍后重试。" });
 			input.emitProgress(`《${course.course_name}》大纲生成失败（${done}/${total}）`);
 		}
 	});

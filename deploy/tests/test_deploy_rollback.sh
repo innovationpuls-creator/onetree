@@ -71,6 +71,14 @@ mkdir "$lock_directory"
 printf '%s\n' "$PPID" > "$lock_directory/pid"
 SH
 
+cat > "$STUB_BIN/curl" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == *"head_sha=$TEST_NEW_COMMIT"* ]] || exit 1
+result=success
+if [[ "$TEST_FAIL_STAGE" == checks ]]; then result=failure; fi
+printf '{"workflow_runs":[{"head_sha":"%s","conclusion":"%s"}]}' "$TEST_NEW_COMMIT" "$result"
+SH
+chmod +x "$STUB_BIN/curl"
 cat > "$STUB_BIN/git" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -193,6 +201,10 @@ case "$action" in
     fi
     ;;
   exec)
+    if [[ "$1:$2:$3" == "-T:nginx:test" ]]; then
+      [[ ! -e "$TEST_STATE_DIR/maintenance" ]]
+      exit
+    fi
     [[ "$1:$2:$3" == "-T:nginx:touch" || "$1:$2:$3:$4" == "-T:nginx:rm:-f" ]] \
       || exit 73
     if [[ "$3" == "touch" ]]; then
@@ -244,12 +256,19 @@ case "$action" in
           no_deps=1
           shift
           ;;
+        --volume)
+          if [[ "${TEST_RELEASE_TOOLS:-}" == 1 ]]; then
+            cmp "${2%:/operations:ro}/bin/import-bundle" "$TEST_RELEASE_IMPORT" || exit 82
+          fi
+          shift 2
+          ;;
         --entrypoint)
           entrypoint="$2"
           shift 2
           ;;
         -e)
           case "$2" in
+            ONETREE_APP_ROOT=/opt/onetree) ;;
             DATABASE_URL) forwarded_database=1 ;;
             TARGET_DATABASE_URL) forwarded_target=1 ;;
             ONETREE_MAINTENANCE_MODE) forwarded_maintenance=1 ;;
@@ -419,6 +438,32 @@ assert_before() {
     || fail "expected $earlier before $later"
 }
 
+reset_state
+if base_environment TEST_FAIL_STAGE=checks "$DEPLOY_SCRIPT" > "$OUTPUT_FILE" 2>&1; then
+  fail "failed readiness must not deploy"
+fi
+[[ ! -e "$STATE_DIR/maintenance" ]] || fail "CI rejection entered maintenance"
+assert_old_release_restored
+
+cat > "$STUB_BIN/restic" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ! -e "$TEST_STATE_DIR/maintenance" ]] || exit 1
+printf 'restic:%s\n' "$1" >> "$TEST_STATE_DIR/events"
+SH
+chmod +x "$STUB_BIN/restic"
+reset_state
+base_environment RESTIC_REPOSITORY=sftp:backup:/test RESTIC_PASSWORD_FILE=/test/key \
+  "$REPO_ROOT/deploy/bin/backup-offsite" > "$OUTPUT_FILE" 2>&1
+assert_before "maintenance-exit" "restic:backup"
+assert_before "restic:backup" "restic:check"
+reset_state
+if base_environment TEST_FAIL_STAGE=backup RESTIC_REPOSITORY=sftp:backup:/test RESTIC_PASSWORD_FILE=/test/key \
+    "$REPO_ROOT/deploy/bin/backup-offsite" > "$OUTPUT_FILE" 2>&1; then
+  fail "failed snapshot passed"
+fi
+[[ ! -e "$STATE_DIR/maintenance" ]] || fail "failed backup left service down"
+
 for failure_stage in fetch build backup migrate up smoke; do
   reset_state
   if base_environment TEST_FAIL_STAGE="$failure_stage" \
@@ -467,6 +512,19 @@ fi
 [[ -e "$STATE_DIR/maintenance" ]] || fail 'existing maintenance marker was removed'
 ! grep -Fxq maintenance-exit "$STATE_DIR/events" \
   || fail 'failed deploy exited pre-existing maintenance'
+
+reset_state
+if base_environment "$DEPLOY_SCRIPT" "$OLD_COMMIT" > "$OUTPUT_FILE" 2>&1; then
+  fail 'deploy accepted a changed release head'
+fi
+grep -Fq 'origin/main changed' "$OUTPUT_FILE" || fail 'wrong release mismatch error'
+! grep -Eq '^(git:checkout|build|maintenance-enter)' "$STATE_DIR/events" \
+  || fail 'changed release head reached checkout, build or maintenance'
+reset_state
+cp -R "$REPO_ROOT/deploy" "$TMP_DIR/release-tools"
+base_environment TEST_RELEASE_TOOLS=1 TEST_RELEASE_IMPORT="$REPO_ROOT/deploy/bin/import-bundle" \
+  "$TMP_DIR/release-tools/bin/deploy" "$NEW_COMMIT" > "$OUTPUT_FILE" 2>&1 \
+  || fail "first upgrade did not pin the release tools: $(<"$OUTPUT_FILE")"
 
 reset_state
 run_deploy || fail "successful deploy failed: $(<"$OUTPUT_FILE")"

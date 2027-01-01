@@ -117,10 +117,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			const stored = loadAuth();
 			const replaced = stored && stored.token !== own.current?.token;
 			// 别的标签页重新登录过，不能删它的。同一个人就接着用；换了人则只退出本标签页。
-			if (!replaced) localStorage.removeItem(STORAGE_KEY);
+			let storageFailed = false;
+			if (!replaced) {
+				try {
+					localStorage.removeItem(STORAGE_KEY);
+				} catch {
+					storageFailed = true;
+				}
+			}
 			const samePerson = stored?.user.uid === own.current?.user.uid;
 			adopt(replaced && samePerson ? stored : null);
 			endSession();
+			if (storageFailed)
+				window.alert("浏览器无法清除保存的登录信息，请检查浏览器存储设置。");
 		};
 
 		window.addEventListener(AUTH_INVALID_EVENT, handleAuthInvalid);
@@ -171,7 +180,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			// 没有登出就换账号时，上一个人的运行状态也要清掉。
 			adopt(next);
 			endSession();
-			localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+			try {
+				localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+			} catch {
+				window.alert("浏览器无法保存登录状态，刷新后可能需要重新登录。");
+			}
 		},
 		[adopt],
 	);
@@ -179,10 +192,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 	const logout = useCallback(() => {
 		const stored = loadAuth();
 		// 主动登出连同这个人在别的标签页的登录一起删；别人的登录不动。
-		if (!stored || stored.user.uid === own.current?.user.uid)
-			localStorage.removeItem(STORAGE_KEY);
+		let storageFailed = false;
+		if (!stored || stored.user.uid === own.current?.user.uid) {
+			try {
+				localStorage.removeItem(STORAGE_KEY);
+			} catch {
+				storageFailed = true;
+			}
+		}
 		adopt(null);
 		endSession();
+		if (storageFailed)
+			window.alert("浏览器无法清除保存的登录信息，请检查浏览器存储设置。");
 	}, [adopt]);
 
 	return (

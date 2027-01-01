@@ -25,7 +25,7 @@ beforeEach(() => {
 	// jsdom 没有 CSS.supports：当作认识 ::details-content 的浏览器。
 	vi.stubGlobal("CSS", { supports: () => true });
 	Element.prototype.animate = function (this: Element, frames: unknown) {
-		let finish = () => undefined as void;
+		let finish: () => void = () => undefined;
 		const finished = new Promise<void>((resolve) => {
 			finish = resolve;
 		});

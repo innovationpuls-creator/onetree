@@ -4,6 +4,9 @@ set -euo pipefail
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="$DEPLOY_DIR/compose.production.yml"
 ENV_FILE="$DEPLOY_DIR/../.env.production"
+if [[ -r "$ENV_FILE" ]]; then
+  if [[ -z "${PUBLIC_IPV4:-}" ]]; then PUBLIC_IPV4="$(sed -n 's/^PUBLIC_IPV4=//p' "$ENV_FILE")"; fi
+fi
 CERT_NAME="${1:-}"
 
 case "$CERT_NAME" in

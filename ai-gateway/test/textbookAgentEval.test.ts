@@ -1,4 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,19 +96,8 @@ describe("the two groups", () => {
 		expect(groupDigest(E, fakeLibrary())).toBe(e);
 	});
 
-	const main = "64b4771:ai-gateway/src/chat/intakeAgent.ts";
-	const show = () => execFileSync("git", ["show", main], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-	const hasMain = (() => {
-		try {
-			return Boolean(show());
-		} catch {
-			return false;
-		}
-	})();
-
-	// A shallow clone has no history to compare with.
-	it.skipIf(!hasMain)("B's prompt sentence and tool descriptions are word for word those of 64b4771", () => {
-		const source = show();
+	it("B's prompt sentence and tool descriptions are word for word those of 64b4771", () => {
+		const source = readFileSync(new URL("./fixtures/intakeAgent-64b4771.ts.txt", import.meta.url), "utf8");
 		expect(source).toContain(`${B.howToFind}最后调用 propose_or_revise_draft`);
 		for (const tool of B.tools(fakeLibrary(), { outlines: new Map(), rejected: 0 })) {
 			expect(source).toContain(`"${tool.description}"`);

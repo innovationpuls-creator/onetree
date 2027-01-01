@@ -46,7 +46,7 @@ export async function startMockUpstream(): Promise<MockUpstream> {
 			const status = state.script.shift() ?? 200;
 			if (status !== 200) {
 				res.writeHead(status, { "content-type": "application/json" });
-				res.end(JSON.stringify({ error: { message: `mock upstream ${status}`, type: "mock" } }));
+				res.end(JSON.stringify({ error: { message: `mock upstream ${status} TEST_UPSTREAM_MARKER`, type: "mock" } }));
 				return;
 			}
 			const wantsTool = Array.isArray(body.tools) && body.tools.length > 0;

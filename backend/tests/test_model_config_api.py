@@ -553,3 +553,69 @@ def test_gateway_calls_hold_no_database_connection(ctx, monkeypatch):
     )
     assert response.status_code == 200
     assert observed == [0, 0]
+
+
+def test_quick_switch_does_not_erase_an_interleaved_save(ctx, monkeypatch):
+    from sqlalchemy import create_engine
+
+    from app.models import UserModelPreferences
+
+    client, headers, gateway, url = ctx
+    assert client.put(
+        "/api/model-config/preferences", headers=headers, json=_prefs()
+    ).is_success
+    lookup = gateway.get_builtin_capabilities
+
+    def change(refs):
+        with Session(create_engine(url)) as other:
+            other.get(
+                UserModelPreferences, DEMO_USER_UID
+            ).default_thinking_level = "high"
+            other.commit()
+        return lookup(refs)
+
+    monkeypatch.setattr(gateway, "get_builtin_capabilities", change)
+    response = client.patch(
+        "/api/model-config/quick-switch",
+        headers=headers,
+        json={"thinking_level": "low"},
+    )
+    assert response.status_code == 409, response.text
+    with Session(create_engine(url)) as session:
+        assert (
+            session.get(UserModelPreferences, DEMO_USER_UID).default_thinking_level
+            == "high"
+        )
+
+
+def test_invalid_legacy_provider_can_be_repaired_but_in_use_provider_cannot_be_deleted(
+    ctx,
+):
+    from sqlalchemy import create_engine
+
+    client, headers, _, url = ctx
+    endpoint = "/api/model-config/providers/openai"
+    with Session(create_engine(url)) as session:
+        session.add(
+            UserModelProvider(
+                id="legacy",
+                user_uid=DEMO_USER_UID,
+                provider_id="openai",
+                headers_encrypted="invalid",
+                secret_encrypted="unreadable",
+            )
+        )
+        session.commit()
+    assert client.get("/api/model-config", headers=headers).is_success
+    fixed = client.put(
+        endpoint, headers=headers, json={"api_key": "new-secret-for-test"}
+    )
+    assert fixed.json()["has_secret"] and not fixed.json()["headers"]
+    assert client.put(
+        "/api/model-config/preferences", headers=headers, json=_prefs()
+    ).is_success
+    assert (
+        client.put(endpoint, headers=headers, json={"enabled": False}).status_code
+        == 409
+    )
+    assert client.delete(endpoint, headers=headers).status_code == 409

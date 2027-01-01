@@ -1,6 +1,7 @@
 import "../../pages/student-workspace.css";
 import { Suspense, useRef } from "react";
 import { useLocation, useOutlet } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
 import { PageStage } from "../../lib/motion";
 import { WarmField } from "../brand/WarmField";
 import { FeedbackState } from "../ui/FeedbackState";
@@ -16,6 +17,7 @@ function PageLoading() {
 export function MainLayout() {
 	useStudentViewport();
 	const location = useLocation();
+	const { user } = useAuth();
 	const outlet = useOutlet();
 	// 窄屏下滚动发生在 main 内部，window 级的 ScrollRestoration 管不到；
 	// 换页后把内容区滚回顶部，新页面从标题开始显示。
@@ -41,6 +43,7 @@ export function MainLayout() {
 			>
 				{outlet && (
 					<PageStage
+						key={user?.uid ?? "anonymous"}
 						routeKey={location.pathname}
 						onEnter={() => viewportRef.current?.scrollTo?.({ top: 0 })}
 						style={{ display: "flex", flex: 1, flexDirection: "column" }}

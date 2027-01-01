@@ -22,7 +22,7 @@ def to_program_read(
         program_id=program.program_id,
         admin_uid=program.admin_uid,
         admin_name=admin.username if admin else "",
-        admin_identifier=admin.identifier if admin else "",
+        admin_identifier=admin.display_identifier if admin else "",
         school=program.school,
         major=program.major,
         class_name=program.class_name,

@@ -1463,8 +1463,8 @@ def test_publish_textbook_enforces_service_gates(tmp_path: Path) -> None:
         for textbook_id, message in (
             ("textbook-missing-source", "教材来源未通过准入校验。"),
             ("textbook-blocked-source", "教材来源未通过准入校验。"),
-            ("textbook-empty-outline", "教材缺少中文目录。"),
-            ("textbook-no-content", "教材缺少中文正文。"),
+            ("textbook-empty-outline", "教材缺少目录。"),
+            ("textbook-no-content", "教材缺少正文。"),
         ):
             with pytest.raises(ValueError, match=message):
                 publish_textbook(session, textbook_id)
@@ -1502,7 +1502,7 @@ def test_publish_textbook_enforces_service_gates(tmp_path: Path) -> None:
         )
         session.commit()
 
-        with pytest.raises(ValueError, match="教材缺少完整中文正文。"):
+        with pytest.raises(ValueError, match="教材缺少完整正文。"):
             publish_textbook(session, "textbook-mixed-content")
 
         session.add(
@@ -1534,7 +1534,7 @@ def test_publish_textbook_enforces_service_gates(tmp_path: Path) -> None:
         )
         session.commit()
 
-        with pytest.raises(ValueError, match="教材缺少完整中文正文。"):
+        with pytest.raises(ValueError, match="教材缺少完整正文。"):
             publish_textbook(session, "textbook-missing-outline-content-row")
 
 
@@ -1679,7 +1679,7 @@ def test_publish_textbook_rejects_outline_without_named_sections(
         )
         session.commit()
 
-        with pytest.raises(ValueError, match="教材缺少中文目录。"):
+        with pytest.raises(ValueError, match="教材缺少目录。"):
             publish_textbook(session, "textbook-empty-sections-outline")
 
 
@@ -2338,3 +2338,59 @@ def _knowledge_source(
         license_review_status=license_review_status,
         human_review_status=human_review_status,
     )
+
+
+def test_publication_can_finish_while_student_cleanup_holds_user_lock(
+    tmp_path, monkeypatch
+):
+    from app.models import User
+    from app.services import admin_data_service
+    from app.services.knowledge_base_service import (
+        create_gap_resolved_notices_for_textbook,
+    )
+
+    engine = _knowledge_engine(tmp_path)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            User(uid="follower", username="学生", identifier="follower@example.test")
+        )
+        session.add(KnowledgeGap(gap_id="gap", normalized_topic="矩阵", follow_count=1))
+        session.add(
+            Textbook(
+                textbook_id="book",
+                source_id="source",
+                title="矩阵",
+                student_availability_status="published",
+            )
+        )
+        session.commit()
+        session.add(
+            KnowledgeGapFollow(follow_id="follow", gap_id="gap", user_uid="follower")
+        )
+        session.commit()
+
+    cleanup = admin_data_service.delete_user_learning_data
+    with Session(engine) as publisher, Session(engine) as administrator:
+        publisher.execute(text("SET LOCAL lock_timeout='2s'"))
+        assert (
+            len(
+                create_gap_resolved_notices_for_textbook(
+                    publisher, "book", commit=False
+                )
+            )
+            == 1
+        )
+
+        def after_lock(session, uid):
+            # The publisher holds the gap lock and now needs an FK key-share
+            # lock. The administrator already holds the user write lock.
+            publisher.commit()
+            cleanup(session, uid)
+
+        monkeypatch.setattr(admin_data_service, "delete_user_learning_data", after_lock)
+        admin_data_service.delete_learning_data_for_user(administrator, "follower")
+    with Session(engine) as session:
+        assert session.get(KnowledgeGap, "gap").follow_count == 0
+        assert session.exec(select(KnowledgeGapNotice)).all() == []
+        assert session.exec(select(KnowledgeGapFollow)).all() == []

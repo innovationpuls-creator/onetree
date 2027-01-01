@@ -8,6 +8,12 @@ import {
 	refKey,
 } from "./modelOptions";
 
+function requireProvider(config: ReturnType<typeof makeConfig>) {
+	const provider = config.providers[0];
+	if (!provider) throw new Error("测试配置缺少服务商");
+	return provider;
+}
+
 describe("modelOptions", () => {
 	it("lists catalog models for usable builtin providers with capability flags", () => {
 		const options = buildModelOptions(makeConfig(), CATALOG);
@@ -34,12 +40,12 @@ describe("modelOptions", () => {
 	it("hides providers without a credential and merges custom provider models", () => {
 		const config = makeConfig();
 		config.providers[0] = {
-			...config.providers[0]!,
+			...requireProvider(config),
 			has_secret: false,
 			secret_mask: null,
 		};
 		config.providers.push({
-			...config.providers[0]!,
+			...requireProvider(config),
 			provider_id: "relay",
 			display_name: "My Relay",
 			is_builtin: false,
@@ -73,7 +79,7 @@ describe("modelOptions", () => {
 
 	it("derives provider status labels", () => {
 		const config = makeConfig();
-		const base = config.providers[0]!;
+		const base = requireProvider(config);
 		expect(providerStatus(undefined)).toEqual({
 			tone: "none",
 			label: "未配置",

@@ -1,0 +1,6 @@
+[Unit]
+Description=Notify the OneTree backup operator
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/curl --config /etc/onetree/backup-alert.curl --fail --silent --show-error --max-time 15 --retry 2 --data "OneTree backup or freshness check failed. Check onetree-backup and onetree-backup-watch logs."

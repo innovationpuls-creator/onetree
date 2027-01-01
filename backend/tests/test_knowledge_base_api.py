@@ -217,6 +217,15 @@ def test_admin_can_create_and_list_sources(tmp_path: Path, monkeypatch) -> None:
     )
     assert create_response.status_code == 201
     assert create_response.json()["source_id"] == "source-admitted-api"
+    url = "/api/admin/knowledge-base/sources"
+    assert (
+        client.post(url, headers=headers, json=admitted_source_payload()).status_code
+        == 409
+    )
+    revised = {**admitted_source_payload(), "name": "修订来源", "status": "disabled"}
+    saved = client.put(url + "/source-admitted-api", headers=headers, json=revised)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["status"] == "disabled"
 
     list_response = client.get("/api/admin/knowledge-base/sources", headers=headers)
 
@@ -258,6 +267,7 @@ def test_admin_can_upload_publish_and_receive_service_detail_on_publish_failure(
 
     publish_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-linear-api/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
     assert publish_response.status_code == 200
@@ -276,6 +286,7 @@ def test_admin_can_upload_publish_and_receive_service_detail_on_publish_failure(
 
     failed_publish_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-blocked-api/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
     assert failed_publish_response.status_code == 400
@@ -295,6 +306,7 @@ def test_publish_rejects_missing_archived_and_incomplete_textbooks(
 
     missing_response = client.post(
         "/api/admin/knowledge-base/textbooks/missing-textbook/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
     assert missing_response.status_code == 404
@@ -326,10 +338,11 @@ def test_publish_rejects_missing_archived_and_incomplete_textbooks(
     )
     incomplete_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-incomplete-api/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
     assert incomplete_response.status_code == 400
-    assert incomplete_response.json()["detail"] == "教材缺少完整中文正文。"
+    assert incomplete_response.json()["detail"] == "教材缺少完整正文。"
 
     client.post(
         "/api/admin/knowledge-base/textbooks",
@@ -338,15 +351,18 @@ def test_publish_rejects_missing_archived_and_incomplete_textbooks(
     )
     client.post(
         "/api/admin/knowledge-base/textbooks/textbook-archived-api/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
     delete_response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-archived-api",
+        params={"expected_revision": 1},
         headers=headers,
     )
     assert delete_response.status_code == 204
     archived_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-archived-api/publish",
+        params={"expected_revision": 2},
         headers=headers,
     )
     assert archived_response.status_code == 400
@@ -388,6 +404,7 @@ def test_publish_returns_409_when_active_ingestion_job_exists(
 
     publish_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-publish-conflict/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
 
@@ -930,7 +947,7 @@ def test_run_confirmed_source_job_fills_outline_and_section_content(
     assert textbook.outline["chapters"][0]["sections"][0]["section_id"] == "sec_1_1"
     assert len(sections) == 1
     assert sections[0].content_original == "Arrays original content."
-    assert sections[0].content_zh == "Arrays original content."
+    assert sections[0].content_zh == ""
 
     sections_response = client.get(
         f"/api/admin/knowledge-base/textbooks/{textbook_id}/sections",
@@ -947,7 +964,7 @@ def test_run_confirmed_source_job_fills_outline_and_section_content(
             "title": "Arrays",
             "original_title": "Arrays",
             "content_original": "Arrays original content.",
-            "content_zh": "Arrays original content.",
+            "content_zh": "",
             "content_char_count": len("Arrays original content."),
         }
     ]
@@ -996,7 +1013,12 @@ def test_upload_textbook_file_creates_job_and_extracts_uploaded_docx_content(
     assert body["textbook"]["title"] == "数据结构上传教材"
     assert body["textbook"]["source_id"] == "source-upload"
     assert body["textbook"]["student_availability_status"] == "draft"
-    assert body["textbook"]["download_url"].startswith(str(upload_dir))
+    key = body["textbook"]["download_url"]
+    assert key == body["textbook"]["file_asset_url"] == f"{textbook_id}-upload.docx"
+    moved = tmp_path / "moved"
+    upload_dir.rename(moved)
+    monkeypatch.setenv("KNOWLEDGE_BASE_UPLOAD_DIR", str(moved))
+    assert (moved / key).is_file()
     assert body["job"]["status"] == "queued"
 
     run_response = client.post(
@@ -1202,6 +1224,7 @@ def test_unpublish_archives_non_draft_and_delete_removes_draft_rows(
 
     draft_delete_response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-draft-delete-api",
+        params={"expected_revision": 0},
         headers=headers,
     )
     assert draft_delete_response.status_code == 204
@@ -1216,11 +1239,13 @@ def test_unpublish_archives_non_draft_and_delete_removes_draft_rows(
     )
     client.post(
         "/api/admin/knowledge-base/textbooks/textbook-archive-api/publish",
+        params={"expected_revision": 0},
         headers=headers,
     )
 
     unpublish_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-archive-api/unpublish",
+        params={"expected_revision": 1},
         headers=headers,
     )
     assert unpublish_response.status_code == 200
@@ -1229,6 +1254,7 @@ def test_unpublish_archives_non_draft_and_delete_removes_draft_rows(
 
     repeated_unpublish_response = client.post(
         "/api/admin/knowledge-base/textbooks/textbook-archive-api/unpublish",
+        params={"expected_revision": 2},
         headers=headers,
     )
     assert repeated_unpublish_response.status_code == 400
@@ -1236,6 +1262,7 @@ def test_unpublish_archives_non_draft_and_delete_removes_draft_rows(
 
     archive_response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-archive-api",
+        params={"expected_revision": 2},
         headers=headers,
     )
     assert archive_response.status_code == 204
@@ -1303,6 +1330,7 @@ def test_delete_archives_draft_textbook_when_student_binding_exists(
 
     response = client.delete(
         "/api/admin/knowledge-base/textbooks/textbook-bound-api",
+        params={"expected_revision": 0},
         headers=headers,
     )
 
@@ -1540,7 +1568,14 @@ def test_admin_revises_textbook_after_unpublish(tmp_path: Path, monkeypatch) -> 
     assert create_res.status_code == 201
     base = "/api/admin/knowledge-base/textbooks/textbook-outline-test"
 
-    published = client.post(f"{base}/publish", headers=headers)
+    for endpoint in ("publish", "unpublish"):
+        assert client.post(f"{base}/{endpoint}", headers=headers).status_code == 422
+    assert client.delete(base, headers=headers).status_code == 422
+    published = client.post(
+        f"{base}/publish",
+        headers=headers,
+        params={"expected_revision": create_res.json()["content_revision"]},
+    )
     assert published.status_code == 200
     parent, leaf = original["textbook"]["outline"]["sections"]
     new_outline = {"sections": [parent, {**leaf, "title": "矩阵乘法新标题"}]}
@@ -1552,10 +1587,23 @@ def test_admin_revises_textbook_after_unpublish(tmp_path: Path, monkeypatch) -> 
         client.put(f"{base}/outline", headers=headers, json=payload).status_code == 409
     )
 
-    unpublished = client.post(f"{base}/unpublish", headers=headers)
+    unpublished = client.post(
+        f"{base}/unpublish",
+        headers=headers,
+        params={"expected_revision": published.json()["content_revision"]},
+    )
     assert unpublished.status_code == 200
     stale = client.put(f"{base}/outline", headers=headers, json=payload)
     assert stale.status_code == 409
+    stale_params = {"expected_revision": published.json()["content_revision"]}
+    for action in ("publish", "unpublish"):
+        assert (
+            client.post(
+                f"{base}/{action}", headers=headers, params=stale_params
+            ).status_code
+            == 409
+        )
+    assert client.delete(base, headers=headers, params=stale_params).status_code == 409
     payload["expected_revision"] = unpublished.json()["content_revision"]
 
     invalid_outlines = (
@@ -1590,7 +1638,11 @@ def test_admin_revises_textbook_after_unpublish(tmp_path: Path, monkeypatch) -> 
     assert sections[0]["title"] == "矩阵乘法新标题"
     assert sections[0]["order_index"] == 1
     assert sections[0]["content_zh"] == "矩阵乘法的中文正文。"
-    republished = client.post(f"{base}/publish", headers=headers)
+    republished = client.post(
+        f"{base}/publish",
+        headers=headers,
+        params={"expected_revision": revised["content_revision"]},
+    )
     assert republished.status_code == 200
     assert republished.json()["outline"] == new_outline
 
@@ -1733,12 +1785,14 @@ def test_confirm_source_result_rejects_protected_textbook_without_prior_job(
     if case in {"published", "unpublished"}:
         published = client.post(
             f"/api/admin/knowledge-base/textbooks/{textbook_id}/publish",
+            params={"expected_revision": created.json()["content_revision"]},
             headers=headers,
         )
         assert published.status_code == 200
     if case == "unpublished":
         unpublished = client.post(
             f"/api/admin/knowledge-base/textbooks/{textbook_id}/unpublish",
+            params={"expected_revision": published.json()["content_revision"]},
             headers=headers,
         )
         assert unpublished.status_code == 200
@@ -1812,6 +1866,7 @@ def test_confirm_source_result_rejects_protected_textbook_without_prior_job(
     if case == "published":
         republish = client.post(
             f"/api/admin/knowledge-base/textbooks/{textbook_id}/publish",
+            params={"expected_revision": published.json()["content_revision"]},
             headers=headers,
         )
         assert republish.status_code == 200

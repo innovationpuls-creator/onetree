@@ -57,6 +57,8 @@ const QUESTIONS_SCHEMA = obj({
 
 const clean = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
+const optionId = (v: unknown): string => typeof v === "string" && v.trim() ? v : "";
+
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? v as Record<string, unknown> : {});
 
 const STRICT_NON_NEGATIVE_INT = /^\d+$/;
@@ -81,7 +83,7 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion {
 	const type = clean(item.type) as QuizQuestion["type"];
 	const options = (Array.isArray(item.options) ? item.options : [])
 		.map(record)
-		.map((o) => ({ option_id: clean(o.option_id).toUpperCase(), text: clean(o.text) }))
+		.map((o) => ({ option_id: optionId(o.option_id), text: clean(o.text) }))
 		.filter((o: { option_id: string; text: string }) => o.option_id && o.text);
 	const source = clean(item.source_section_id);
 	const points = parseStrictInt(item.points);
@@ -90,7 +92,7 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion {
 		type,
 		prompt: clean(item.prompt),
 		options: type === "single_choice" ? options : [],
-		correct_option_id: clean(item.correct_option_id).toUpperCase(),
+		correct_option_id: optionId(item.correct_option_id),
 		starter_code: clean(item.starter_code),
 		image_prompt: clean(item.image_prompt),
 		points: points ?? 0,
@@ -103,7 +105,7 @@ function normalizeQuestion(raw: unknown, index: number): QuizQuestion {
 export function validateQuiz(
 	raw: unknown,
 	allowedKnowledgePoints: string[],
-	allowedSections: string[] = [],
+	allowedSections?: string[],
 	codeSections: ReadonlySet<string> = new Set(),
 ): { ok: true; questions: QuizQuestion[] } | { ok: false; issues: string[] } {
 	const issues: string[] = [];
@@ -117,7 +119,8 @@ export function validateQuiz(
 	const total = questions.reduce((sum, q) => sum + q.points, 0);
 	if (total !== 100 || questions.some((q) => q.points <= 0)) issues.push(`三题分值须为正整数且之和严格等于 100（当前 ${total}）`);
 	for (const q of questions) {
-		if (allowedSections.length > 0 && !allowedSections.includes(q.source_section_id ?? "")) {
+		const source = q.source_section_id ?? "";
+		if (allowedSections && (allowedSections.length > 0 || source) && !allowedSections.includes(source)) {
 			issues.push(`${q.question_id} 的 source_section_id 必须取自小节材料`);
 		}
 		if (q.type === "single_choice") {
@@ -132,7 +135,7 @@ export function validateQuiz(
 			if (!q.starter_code) issues.push("代码题必须提供 starter_code");
 		}
 		if (q.type === "image_upload" && !q.image_prompt) issues.push("图片题必须在 image_prompt 说明图片要求");
-		if (allowedKnowledgePoints.length > 0) {
+		{
 			const bad = q.knowledge_point_ids.filter((id) => !allowedKnowledgePoints.includes(id));
 			if (bad.length > 0) issues.push(`knowledge_point_ids 只能取本章清单，非法：${bad.join("、")}`);
 		}
@@ -186,7 +189,9 @@ export async function generateQuiz(runtime: ModelRuntime, material: QuizMaterial
 			const verdict = validateQuiz(
 				params?.questions,
 				material.knowledge_point_ids,
-				material.sections.map((section) => section.section_id).filter(Boolean),
+				(material.sections.some((section) => section.practice_task?.trim())
+					? material.sections.filter((section) => section.practice_task?.trim())
+					: material.sections).map((section) => section.section_id).filter(Boolean),
 				new Set(Object.keys(material.code_evidence ?? {})),
 			);
 			if (verdict.ok) {
@@ -284,7 +289,7 @@ async function gradeOneWithModel(
 }
 
 function gradeChoice(q: QuizQuestion, answer: string): QuestionGrade {
-	const right = answer !== "" && answer.toUpperCase() === q.correct_option_id;
+	const right = answer !== "" && answer === q.correct_option_id;
 	const correctText = q.options.find((o) => o.option_id === q.correct_option_id)?.text ?? "";
 	return {
 		question_id: q.question_id,
@@ -348,7 +353,7 @@ export async function gradeQuiz(runtime: ModelRuntime, input: GradeInput, signal
 		? await runtime.agentStream(input.user_uid, "course_resources")
 		: undefined;
 	const grades = await mapWithConcurrency(work, 3, async ({ q, answer, material }): Promise<QuestionGrade> => {
-		if (q.type === "single_choice") return gradeChoice(q, clean(answer));
+		if (q.type === "single_choice") return gradeChoice(q, typeof answer === "string" ? answer : "");
 		const base = { question_id: q.question_id, max_score: q.points };
 		if (!material) return { ...base, score: 0, feedback: "未作答。" };
 		const handle = material.image ? vision! : text!;

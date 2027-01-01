@@ -65,9 +65,14 @@ async def generate_quiz_questions(uid: str, material: dict) -> list[dict]:
     generated = await _gateway(
         "/internal/ai/quiz/generate", {"user_uid": uid, **material}
     )
+    sections = material.get("sections", [])
+    ready = [section for section in sections if section.get("practice_task")]
     try:
         return validate_generated_quiz(
-            generated.get("questions"), code_sections=set(material["code_evidence"])
+            generated.get("questions"),
+            code_sections=set(material["code_evidence"]),
+            allowed_sections={s["section_id"] for s in ready or sections},
+            knowledge_points=set(material.get("knowledge_point_ids", [])),
         )
     except ValueError as exc:
         raise HTTPException(

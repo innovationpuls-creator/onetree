@@ -216,6 +216,7 @@
 	background: var(--lp-line-strong);
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .lp-window-bar span {
 	margin-inline-start: var(--space-12);
 }
@@ -260,6 +261,7 @@
 	cursor: pointer;
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: 基础样式与前面的状态选择器声明不同属性，保留既有层叠顺序 */
 .lp-lesson-ticks span {
 	display: block;
 	inline-size: 100%;

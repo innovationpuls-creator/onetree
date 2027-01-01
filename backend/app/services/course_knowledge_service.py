@@ -143,3 +143,18 @@ def upsert_user_course_knowledge_outline(
         session.commit()
         session.refresh(row)
     return row
+
+
+def published_section(outline: dict, section_id: str) -> tuple[str, str]:
+    """Prefer the assembled lesson a student sees, then a legacy plain lesson."""
+    for key in ("section_composed_markdowns", "section_markdowns"):
+        sections = outline.get(key)
+        item = sections.get(section_id) if isinstance(sections, dict) else None
+        value = item.get("markdown") if isinstance(item, dict) else None
+        if isinstance(value, str) and value.strip():
+            return key, value.strip()
+    return "", ""
+
+
+def published_markdown(outline: dict, section_id: str) -> str:
+    return published_section(outline, section_id)[1]

@@ -1,0 +1,8 @@
+[
+  {"claims": {}, "status": 200},
+  {"claims": {"auth_version": 0}, "status": 200},
+  {"claims": {"auth_version": 1}, "status": 401},
+  {"claims": {"auth_version": null}, "status": 401},
+  {"claims": {"auth_version": "0"}, "status": 401},
+  {"claims": {"auth_version": false}, "status": 401}
+]

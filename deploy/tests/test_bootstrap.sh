@@ -305,6 +305,9 @@ while (($# > 0)); do
 done
 
 case "$url" in
+  https://api.github.com/repos/innovationpuls-creator/onetree/actions/workflows/production.yml/runs*)
+    printf '{"workflow_runs":[{"head_sha":"1111111111111111111111111111111111111111","conclusion":"success"}]}'
+    ;;
   http://metadata.tencentyun.com/latest/meta-data/public-ipv4)
     exit 33
     ;;
@@ -382,6 +385,7 @@ printf 'git' >> "$COMMAND_LOG"
 printf ' %q' "$@" >> "$COMMAND_LOG"
 printf '\n' >> "$COMMAND_LOG"
 
+if [[ "${1:-}" == "-C" && "${3:-}" == "rev-parse" ]]; then echo 1111111111111111111111111111111111111111; exit 0; fi
 if [[ "${1:-}" == "-C" && "${3:-}" == "remote" && \
   "${4:-}" == "get-url" && "${5:-}" == "origin" ]]; then
   printf '%s\n' 'https://github.com/innovationpuls-creator/onetree.git'
@@ -393,6 +397,8 @@ if [[ "${1:-}" == "clone" ]]; then
     "$destination/.git" \
     "$destination/deploy/bin" \
     "$destination/deploy/systemd"
+  mkdir -p "$destination/deploy/lib"
+  cp "$REPO_ROOT/deploy/lib/common.sh" "$destination/deploy/lib/"
   : > "$destination/deploy/compose.production.yml"
   cat > "$destination/deploy/bin/cert-issue" <<'CERT'
 #!/usr/bin/env bash

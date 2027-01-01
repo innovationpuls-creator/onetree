@@ -1908,6 +1908,61 @@
 				]
 			}
 		},
+		"/api/admin/knowledge-base/sources/{source_id}": {
+			"put": {
+				"tags": ["knowledge-base"],
+				"summary": "Revise Admin Source",
+				"operationId": "revise_admin_source_api_admin_knowledge_base_sources__source_id__put",
+				"security": [
+					{
+						"HTTPBearer": []
+					}
+				],
+				"parameters": [
+					{
+						"name": "source_id",
+						"in": "path",
+						"required": true,
+						"schema": {
+							"type": "string",
+							"title": "Source Id"
+						}
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/KnowledgeSourceCreateRequest"
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Successful Response",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/KnowledgeSourceRead"
+								}
+							}
+						}
+					},
+					"422": {
+						"description": "Validation Error",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/HTTPValidationError"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/api/admin/knowledge-base/textbooks": {
 			"get": {
 				"tags": ["knowledge-base"],
@@ -2046,6 +2101,16 @@
 							"type": "string",
 							"title": "Textbook Id"
 						}
+					},
+					{
+						"name": "expected_revision",
+						"in": "query",
+						"required": true,
+						"schema": {
+							"type": "integer",
+							"minimum": 0,
+							"title": "Expected Revision"
+						}
 					}
 				],
 				"responses": {
@@ -2146,6 +2211,16 @@
 							"type": "string",
 							"title": "Textbook Id"
 						}
+					},
+					{
+						"name": "expected_revision",
+						"in": "query",
+						"required": true,
+						"schema": {
+							"type": "integer",
+							"minimum": 0,
+							"title": "Expected Revision"
+						}
 					}
 				],
 				"responses": {
@@ -2190,6 +2265,16 @@
 						"schema": {
 							"type": "string",
 							"title": "Textbook Id"
+						}
+					},
+					{
+						"name": "expected_revision",
+						"in": "query",
+						"required": true,
+						"schema": {
+							"type": "integer",
+							"minimum": 0,
+							"title": "Expected Revision"
 						}
 					}
 				],

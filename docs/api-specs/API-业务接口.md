@@ -613,12 +613,17 @@
 以下端点定义在 `backend/app/api/knowledge_base.py`（完整 Schema 见 `frontend/openapi.json`）：
 
 ### 8.1 管理端端点（需 `admin` 权限）
+
+保存大纲时在请求体传入 `expected_revision`，发布、下架、删除时通过查询参数传入。取值为管理员预览时的 `content_revision`。缺失或格式错误返回 422，版本冲突返回 409。客户端应刷新教材，重新预览后再确认操作。
+
+
 * `GET /admin/knowledge-base/sources` / `POST /admin/knowledge-base/sources` — 查询或创建知识来源
+* `PUT /admin/knowledge-base/sources/{source_id}` — 更新知识来源，来源编号不可修改
 * `GET /admin/knowledge-base/textbooks` / `POST /admin/knowledge-base/textbooks` — 列出或写入结构化教材
 * `GET /admin/knowledge-base/textbooks/{textbook_id}/sections` — 获取教材切分小节列表
 * `PUT /admin/knowledge-base/textbooks/{textbook_id}/outline` — 确认并保存教材大纲
-* `POST /admin/knowledge-base/textbooks/{textbook_id}/publish` / `unpublish` — 发布或下架教材
-* `DELETE /admin/knowledge-base/textbooks/{textbook_id}` — 删除草稿教材或归档已发布教材
+* `POST /admin/knowledge-base/textbooks/{textbook_id}/publish` / `unpublish` — 发布或下架教材，查询参数 `expected_revision` 必填
+* `DELETE /admin/knowledge-base/textbooks/{textbook_id}` — 删除草稿教材或归档已发布教材，查询参数 `expected_revision` 必填
 * `POST /admin/knowledge-base/textbooks/{textbook_id}/agent-organize` / `agent-organize/run` — 创建或触发教材后台整理任务
 * `POST /admin/knowledge-base/ingestion-jobs/{job_id}/run` / `GET /admin/knowledge-base/ingestion-jobs/{job_id}` — 推进或查询摄取任务状态
 * `POST /admin/knowledge-base/agent` / `POST /admin/knowledge-base/agent/stream` — 同步或 SSE 流式运行知识库管理 Agent

@@ -92,7 +92,9 @@ class _CohortSession:
                 published_at=None,
                 updated_at=datetime(2026, 7, 26, tzinfo=timezone.utc),
             )
-            admin = SimpleNamespace(username="管理员", identifier="admin@example.com")
+            admin = SimpleNamespace(
+                username="管理员", display_identifier="Admin@example.com"
+            )
             return _Result([(program, admin)])
         if "cultivationprogram" in sql:
             return _Result(
@@ -143,6 +145,7 @@ def test_data_programs_avoids_per_program_admin_lookups() -> None:
 
     assert session.get_calls == []
     assert programs[0].admin_name == "管理员"
+    assert programs[0].admin_identifier == "Admin@example.com"
 
 
 def test_admin_data_aggregates_and_joined_program_reads_run_on_postgresql(
@@ -278,3 +281,32 @@ def test_deep_health_requires_and_reports_fresh_worker_heartbeat(tmp_path) -> No
         "database": "connected",
         "knowledge_base_worker": "connected",
     }
+
+
+def test_worker_health_is_scoped_to_one_process_not_the_last_publisher(tmp_path):
+    from app.models import WorkerHeartbeat
+    from app.services.worker_health_service import (
+        WORKER_HEARTBEAT_MAX_AGE,
+        instance_is_healthy,
+        record_worker_heartbeat,
+    )
+
+    engine = create_engine(postgresql_test_url(tmp_path, "worker-instances"))
+    WorkerHeartbeat.__table__.create(engine)
+    now = datetime.now(timezone.utc)
+    with Session(engine) as session:
+        record_worker_heartbeat(session, "worker-old", now)
+        assert not instance_is_healthy(session, "worker-new", now)
+        record_worker_heartbeat(session, "worker-new", now)
+        assert instance_is_healthy(session, "worker-old", now)
+        assert instance_is_healthy(session, "worker-new", now)
+        assert not instance_is_healthy(
+            session, "worker-new", now - timedelta(seconds=1)
+        )
+        later = now + WORKER_HEARTBEAT_MAX_AGE + timedelta(seconds=1)
+        assert not instance_is_healthy(session, "worker-new", later)
+        record_worker_heartbeat(session, "worker-old", later)
+        assert instance_is_healthy(session, "worker-old", later)
+        assert not instance_is_healthy(session, "worker-new", later)
+        assert session.get(WorkerHeartbeat, "worker-new") is None
+    engine.dispose()

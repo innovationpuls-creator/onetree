@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import { INTERNAL_TOKEN, JWT_SECRET, fakeBackend, makeApp, signToken } from "./helpers.js";
@@ -100,6 +101,15 @@ describe("ping-auth (AC-4)", () => {
 		expect((await get(app, await signToken(USER))).status).toBe(401);
 		const current = await new SignJWT({ auth_version: 1 }).setProtectedHeader({ alg: "HS256" }).setSubject(USER).setExpirationTime("2h").sign(new TextEncoder().encode(JWT_SECRET));
 		expect((await get(app, current)).status).toBe(200);
+	});
+
+	it("accepts only a missing or integer authentication version", async () => {
+		const { app } = setup();
+		const cases = JSON.parse(readFileSync(new URL("../../contracts/internal/auth-version.json", import.meta.url), "utf-8"));
+		for (const { claims, status } of cases) {
+			const token = await new SignJWT(claims).setProtectedHeader({ alg: "HS256" }).setSubject(USER).setExpirationTime("2h").sign(new TextEncoder().encode(JWT_SECRET));
+			expect((await get(app, token)).status).toBe(status);
+		}
 	});
 
 	it("403 for a disabled account", async () => {

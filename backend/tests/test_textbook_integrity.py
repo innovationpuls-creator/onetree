@@ -85,7 +85,7 @@ def test_delete_commit_failure_keeps_upload(engine, tmp_path, monkeypatch):
     with Session(engine) as session:
         textbook = _upload(session)
         textbook_id = textbook.textbook_id
-        path = Path(textbook.download_url)
+        path = storage.upload_root() / textbook.download_url
 
         def fail_commit(_session):
             raise RuntimeError("simulated database commit failure")
@@ -104,8 +104,8 @@ def test_delete_owned_upload_retries_unlink_failure(engine, tmp_path, monkeypatc
     with Session(engine) as session:
         textbook = _upload(session)
         other = _upload(session)
-        path = Path(textbook.download_url)
-        other_path = Path(other.download_url)
+        path = storage.upload_root() / textbook.download_url
+        other_path = storage.upload_root() / other.download_url
         textbook_id = textbook.textbook_id
 
         def fail_unlink(*_args):
@@ -117,14 +117,20 @@ def test_delete_owned_upload_retries_unlink_failure(engine, tmp_path, monkeypatc
 
         assert path.exists()
         assert session.get(Textbook, textbook_id) is None
-        pending = session.get(TextbookUploadCleanup, str(path))
+        pending = session.get(TextbookUploadCleanup, path.name)
         assert pending is not None
+        moved = tmp_path / "snapshot-copy"
+        storage.upload_root().rename(moved)
+        monkeypatch.setenv("KNOWLEDGE_BASE_UPLOAD_DIR", str(moved))
+        path = moved / path.name
+        other_path = moved / other_path.name
+        assert path.is_file()
         pending.available_at = datetime.now(timezone.utc)
         session.commit()
         storage.clean_pending_upload(session)
         assert not path.exists()
         assert other_path.read_bytes() == b"upload"
-        assert session.get(TextbookUploadCleanup, str(path)) is None
+        assert session.get(TextbookUploadCleanup, path.name) is None
 
 
 def test_delete_keeps_other_references_and_never_follows_symlinks(
@@ -133,7 +139,7 @@ def test_delete_keeps_other_references_and_never_follows_symlinks(
     monkeypatch.setenv("KNOWLEDGE_BASE_UPLOAD_DIR", str(tmp_path / "uploads"))
     with Session(engine) as session:
         textbook = _upload(session)
-        path = Path(textbook.download_url)
+        path = storage.upload_root() / textbook.download_url
         alias = tmp_path / "alias.pdf"
         alias.symlink_to(path)
         session.add(
@@ -147,14 +153,14 @@ def test_delete_keeps_other_references_and_never_follows_symlinks(
         session.commit()
         _delete_or_archive_textbook(session, textbook.textbook_id)
         assert path.read_bytes() == b"upload"
-        assert session.get(TextbookUploadCleanup, str(path)) is not None
+        assert session.get(TextbookUploadCleanup, path.name) is not None
 
         _delete_or_archive_textbook(session, "other")
         storage.clean_pending_upload(session, path)
         assert not path.exists()
 
         another = _upload(session)
-        symlink = Path(another.download_url)
+        symlink = storage.upload_root() / another.download_url
         outside = tmp_path / "outside.pdf"
         outside.write_bytes(b"outside")
         symlink.unlink()
@@ -209,3 +215,38 @@ def test_concurrent_create_or_update_knowledge_gap_keeps_exact_trigger_count(eng
         assert gap is not None
         assert gap.trigger_count == 2
         assert set(gap.student_goal_summaries) == {"目标A", "目标B"}
+
+
+def test_migrate_upload_keys_only_for_owned_paths(engine, tmp_path, monkeypatch):
+    from migrations.runtime_state import migrate_upload_references
+
+    old = tmp_path / "before"
+    monkeypatch.setenv("KNOWLEDGE_BASE_UPLOAD_DIR", str(old))
+    with Session(engine) as session:
+        textbook = _upload(session)
+        name = textbook.download_url
+        book_id = textbook.textbook_id
+        textbook.download_url = str(old / name)
+        textbook.file_asset_url = str(tmp_path / "unrelated" / name)
+        session.add(
+            TextbookUploadCleanup(
+                path=str(old / name), available_at=datetime.now(timezone.utc)
+            )
+        )
+        session.commit()
+    with engine.begin() as db:
+        migrate_upload_references(db)
+    new = tmp_path / "after"
+    old.rename(new)
+    monkeypatch.setenv("KNOWLEDGE_BASE_UPLOAD_DIR", str(new))
+    with Session(engine) as session:
+        book = session.get(Textbook, book_id)
+        assert book.download_url == name
+        assert book.file_asset_url == str(tmp_path / "unrelated" / name)
+        assert session.get(TextbookUploadCleanup, name)
+        assert Path(storage.ingestion_source(book)).read_bytes() == b"upload"
+    with engine.begin() as db:
+        migrate_upload_references(db, downgrade=True)
+    with Session(engine) as session:
+        assert session.get(Textbook, book_id).download_url == str(new / name)
+        assert session.get(TextbookUploadCleanup, str(new / name))

@@ -41,4 +41,10 @@ describe("resolveScene", () => {
 			expect.objectContaining({ errorCode: "MODEL_NOT_CONFIGURED" }),
 		);
 	});
+	it("uses explicitly configured fallback when the primary provider is disabled", () => {
+		const candidate = { provider_id: "p2", model_id: "fallback" };
+		const value = config({ config_mode: "advanced", slot_bindings: { course_resources: { model_ref: MAIN, fallback_chain: [candidate] } } } as RuntimeConfig["preferences"], false);
+		value.providers.push({ provider_id: "p2", enabled: true } as RuntimeConfig["providers"][number]);
+		expect(resolveScene(value, "course_resources").targets).toEqual([candidate]);
+	});
 });

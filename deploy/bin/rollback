@@ -10,13 +10,14 @@ maintenance_entered=0
 handle_rollback_exit() {
   local status="$1"
 
-  [[ "$status" -ne 0 ]] || return 0
+  [[ "$status" -ne 0 ]] || { cleanup_operations; return 0; }
   trap - EXIT INT TERM
   if [[ "$maintenance_entered" -eq 1 ]]; then
     deployment_error "rollback failed; maintenance remains active"
   else
     deployment_error "rollback failed before maintenance"
   fi
+  cleanup_operations
   exit "$status"
 }
 
@@ -34,6 +35,7 @@ cd "$ONETREE_ROOT"
 
 target_database_url="$(production_env_value TARGET_DATABASE_URL)"
 
+pin_operations
 trap 'handle_rollback_exit "$?"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -50,4 +52,5 @@ run_production_smoke
 leave_maintenance
 
 trap - EXIT INT TERM
+cleanup_operations
 printf 'rollback completed from backup %s\n' "$backup_id"

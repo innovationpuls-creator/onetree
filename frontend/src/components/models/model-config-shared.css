@@ -166,7 +166,9 @@
 @media (prefers-reduced-motion: reduce) {
 	.mqs *,
 	.mgc * {
+		/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 		transition: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 减弱动效和过渡副本须覆盖组件自身动画 */
 		animation: none !important;
 	}
 }

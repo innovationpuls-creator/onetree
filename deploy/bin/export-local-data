@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import shutil
 import sys
 import tarfile
@@ -51,14 +53,55 @@ def _archive_uploads(source: Path, destination: Path) -> None:
             archive.add(child, arcname=child.name)
 
 
+def _inventory(source, env):
+    listing = {}
+    for file in source.rglob("*"):
+        if file.is_symlink():
+            raise RuntimeError("教材目录不能包含符号链接")
+        state = file.stat()
+        listing[file] = (state.st_ino, state.st_size, state.st_mtime_ns)
+    result = run_process_group(
+        [
+            "psql",
+            "-XAt",
+            "--dbname=service=onetree_export",
+            "-c",
+            "SELECT unnest(ARRAY[download_url,file_asset_url]) FROM textbook ORDER BY textbook_id",
+        ],
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    for value in result.stdout.splitlines():
+        path = Path(value)
+        if "://" not in value and re.fullmatch(
+            r"textbook-[0-9a-f]{32}-.+\.(pdf|docx)", path.name, re.I
+        ):
+            if (value != path.name and path.parent.resolve() != source) or not (source / path.name).is_file():
+                raise RuntimeError(
+                    "教材引用与上传目录不一致，请核对 KNOWLEDGE_BASE_UPLOAD_DIR"
+                )
+    return listing, result.stdout
+
+
 def main() -> int:
     arguments = _arguments()
     repo_root = arguments.repo_root.resolve()
     env_path = repo_root / "backend" / ".env"
+    configured = os.getenv("KNOWLEDGE_BASE_UPLOAD_DIR")
+    if not configured and env_path.is_file():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("KNOWLEDGE_BASE_UPLOAD_DIR="):
+                configured = line.split("=", 1)[1].strip().strip("\\\"'")
     uploads_source = (
         arguments.uploads_source.resolve()
         if arguments.uploads_source
-        else repo_root / "backend" / ".codex-artifacts" / "knowledge-base-uploads"
+        else (
+            repo_root
+            / "backend"
+            / (configured or ".codex-artifacts/knowledge-base-uploads")
+        ).resolve()
     )
     bundle = arguments.bundle.expanduser().absolute()
     if not env_path.is_file():
@@ -85,6 +128,7 @@ def main() -> int:
             database_environment = postgres_service_environment(
                 database_url, staging / "pg_service.conf", "onetree_export"
             )
+            before = _inventory(uploads_source, database_environment)
             run_process_group(
                 [
                     "pg_dump",
@@ -95,8 +139,10 @@ def main() -> int:
                 check=True,
                 env=database_environment,
             )
-            (staging / "pg_service.conf").unlink()
             _archive_uploads(uploads_source, staging / "knowledge-base-uploads.tar")
+            if before != _inventory(uploads_source, database_environment):
+                raise RuntimeError("导出期间教材发生变更，请停止写入后重试")
+            (staging / "pg_service.conf").unlink()
             write_manifest(
                 staging,
                 identity["schema_state"],

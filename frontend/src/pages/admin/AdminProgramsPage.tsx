@@ -261,6 +261,9 @@ export function AdminProgramsPage() {
 	const [scopeError, setScopeError] = useState<string | null>(null);
 	const requestSequence = useRef(0);
 	const [publishing, setPublishing] = useState(false);
+	const importSequence = useRef(0);
+	const draftIdentity = useRef({ courses, activeScope });
+	draftIdentity.current = { courses, activeScope };
 	// A cached draft must keep the version it was edited from, even if the list is newer.
 	const versions = useRef(new Map<string, ProgramVersion>());
 	const scopeDrafts = useRef(new Map<string, BranchCourseNode[]>());
@@ -398,6 +401,7 @@ export function AdminProgramsPage() {
 	}, [userId, hasToken, loadAttempt]);
 
 	const changeScope = (nextScope: ProgramScope) => {
+		importSequence.current++;
 		requestSequence.current++;
 		setLoadingProgram(false);
 		setScopeError(null);
@@ -415,6 +419,7 @@ export function AdminProgramsPage() {
 			return;
 		const nextKey = scopeKey(nextScope);
 		if (nextKey === scopeKey(activeScope)) return;
+		importSequence.current++;
 		const sequence = ++requestSequence.current;
 		const existing = programs.find(
 			(program) => scopeKey(programScopeOf(program)) === nextKey,
@@ -449,10 +454,8 @@ export function AdminProgramsPage() {
 			}
 		} else {
 			scopeDrafts.current.set(scopeKey(activeScope), courses);
-			if (saved) {
-				setCourses(saved);
-				setPageState(saved.length ? "editor" : "empty");
-			}
+			setCourses(saved ?? []);
+			setPageState(saved?.length ? "editor" : "empty");
 		}
 		if (sequence !== requestSequence.current) return;
 		setActiveCourseId(null);
@@ -468,6 +471,8 @@ export function AdminProgramsPage() {
 	};
 
 	const handleImportFile = async (file: File) => {
+		const sequence = ++importSequence.current;
+		const initial = draftIdentity.current;
 		const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
 		if (ext !== ".json") {
 			setFileError("仅支持导入 .json 格式的培养方案文件");
@@ -481,6 +486,12 @@ export function AdminProgramsPage() {
 		}
 		try {
 			const text = await readJsonFileText(file);
+			if (
+				sequence !== importSequence.current ||
+				initial.courses !== draftIdentity.current.courses ||
+				initial.activeScope !== draftIdentity.current.activeScope
+			)
+				return;
 			const imported = parseProgramCoursesJson(text);
 			setCourses(imported);
 			setActiveCourseId(null);
@@ -488,6 +499,12 @@ export function AdminProgramsPage() {
 			setPageState("editor");
 			showToast(`已导入 ${imported.length} 门课程`);
 		} catch (error) {
+			if (
+				sequence !== importSequence.current ||
+				initial.courses !== draftIdentity.current.courses ||
+				initial.activeScope !== draftIdentity.current.activeScope
+			)
+				return;
 			setFileError(error instanceof Error ? error.message : "JSON 导入失败");
 			setPageState("error");
 		}
@@ -596,7 +613,13 @@ export function AdminProgramsPage() {
 		} finally {
 			setPublishing(false);
 		}
-		showToast("人培方案已成功发布并对齐！", 1500);
+		showToast(
+			draftIdentity.current.courses === courses &&
+				draftIdentity.current.activeScope === activeScope
+				? "人培方案已成功发布并对齐！"
+				: "此前的人培方案已发布；当前页面可能还有未发布的修改。",
+			4000,
+		);
 	};
 
 	const handleReset = () => {

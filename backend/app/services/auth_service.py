@@ -20,6 +20,7 @@ from app.schemas import (
     LoginRequest,
     RegisterRequest,
     UserRead,
+    canonical_identifier,
 )
 
 
@@ -27,7 +28,7 @@ def to_user_read(user: User) -> UserRead:
     return UserRead(
         uid=user.uid,
         username=user.username,
-        identifier=user.identifier,
+        identifier=user.display_identifier,
         role=user.role,
         school=user.school,
         major=user.major,
@@ -40,7 +41,9 @@ def to_user_read(user: User) -> UserRead:
 
 
 def find_user(session: Session, identifier: str) -> User | None:
-    return session.exec(select(User).where(User.identifier == identifier)).first()
+    return session.exec(
+        select(User).where(User.identifier == canonical_identifier(identifier))
+    ).first()
 
 
 def create_auth_response(user: User, auth_type: AuthType) -> AuthResponse:
@@ -65,7 +68,8 @@ def register_user(session: Session, payload: RegisterRequest) -> AuthResponse:
     user = User(
         uid=str(uuid4()),
         username=payload.username,
-        identifier=payload.identifier,
+        identifier=canonical_identifier(payload.identifier),
+        identifier_display=payload.identifier,
         role="student",
         school=payload.school,
         major=payload.major,

@@ -127,10 +127,10 @@ export class OAuthSessions {
 				session.status = "authorized";
 				this.runtime.invalidate(userUid);
 			})
-			.catch((error: unknown) => {
+			.catch(() => {
 				if (session.status === "pending") {
 					session.status = "failed";
-					session.error = error instanceof Error ? error.message.slice(0, 200) : "授权失败";
+					session.error = "授权失败，请检查授权状态后重试。";
 				}
 			});
 		this.sessions.set(state, session);
@@ -143,7 +143,7 @@ export class OAuthSessions {
 		if (!first) {
 			abort.abort();
 			this.sessions.delete(state);
-			throw upstreamModelError(session.error ?? "未能获取授权链接，请稍后重试");
+			throw upstreamModelError("未能获取授权链接，请稍后重试");
 		}
 		const base = { state, expires_in_seconds: SESSION_TTL_MS / 1000 };
 		if (first.type === "device_code") {

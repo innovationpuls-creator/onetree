@@ -71,6 +71,7 @@ def report_db(tmp_path: Path):
             session.add(
                 ChapterQuiz(
                     quiz_id=quiz_id,
+                    questions=[{"question_id": "q1", "prompt": "检查循环边界"}],
                     user_uid=owner,
                     course_node_id="year_1_course_1",
                     chapter_id="1",
@@ -88,7 +89,16 @@ def report_db(tmp_path: Path):
                     passed=score > 70,
                     created_at=now + timedelta(seconds=index),
                     answers={"q1": {"text": "循环", "data_url": "SECRET_IMAGE_BYTES"}},
-                    grading_result={"summary": "循环边界需要检查"},
+                    grading_result={
+                        "summary": "循环边界需要检查",
+                        "question_results": [
+                            {
+                                "question_id": "q1",
+                                "feedback": "识别了循环条件",
+                                "score": score,
+                            }
+                        ],
+                    },
                 )
             )
         session.add(
@@ -223,7 +233,9 @@ def test_textbook_tool_is_published_bound_and_read_only(report_db):
     assert read["ok"] is True
     draft = narrative()
     draft["actions"][0]["evidence_ids"] = [evidence_id]
-    verified = report_validate(session, uid, draft, {evidence_id: read["text"]})
+    verified = report_validate(
+        session, uid, draft, {evidence_id: read["text"], **_quiz_details(session, uid)}
+    )
     assert verified["ok"] is True
     assert "循环的定义" in next(
         item["detail"]
@@ -235,7 +247,13 @@ def test_textbook_tool_is_published_bound_and_read_only(report_db):
     session.commit()
     assert report_evidence(session, uid, "read_textbook", evidence_id)["ok"] is False
     assert (
-        report_validate(session, uid, draft, {evidence_id: read["text"]})["ok"] is False
+        report_validate(
+            session,
+            uid,
+            draft,
+            {evidence_id: read["text"], **_quiz_details(session, uid)},
+        )["ok"]
+        is False
     )
     assert not session.new and not session.dirty
     assert not session.exec(select(KnowledgeGap)).all()
@@ -268,11 +286,22 @@ def test_numeric_check_distinguishes_observations_from_proposed_exercises():
         _validate_numbers(ReportNarrative.model_validate(output), '{"attempts": 2}')
 
 
+def _quiz_details(session, uid):
+    return {
+        "quiz:quiz-own": report_evidence(session, uid, "read_quiz", "quiz:quiz-own")[
+            "text"
+        ]
+    }
+
+
 def test_report_validate_accepts_a_grounded_narrative(report_db):
     session, uid, _, _ = report_db
-    result = report_validate(session, uid, narrative(), {})
+    result = report_validate(session, uid, narrative(), _quiz_details(session, uid))
     assert result["ok"] is True
     assert result["report"]["stats"]["attempts"] == 2
+    invalid = narrative()
+    invalid["overview"] = "最近测验得了 40 分"
+    assert not report_validate(session, uid, invalid, _quiz_details(session, uid))["ok"]
     assert len(result["report"]["evidence"]) == 2
 
 
@@ -280,12 +309,15 @@ def test_report_validate_explains_bad_references(report_db):
     session, uid, _, _ = report_db
     invalid = narrative()
     invalid["strengths"][0]["evidence_ids"] = ["]quiz:quiz-own"]
-    result = report_validate(session, uid, invalid, {})
+    result = report_validate(session, uid, invalid, _quiz_details(session, uid))
     assert result["ok"] is False
     assert "允许的证据 ID" in result["issue"]
     unknown = narrative()
     unknown["actions"][0]["course_id"] = "unknown-course"
-    assert report_validate(session, uid, unknown, {})["ok"] is False
+    assert (
+        report_validate(session, uid, unknown, _quiz_details(session, uid))["ok"]
+        is False
+    )
 
 
 def test_report_validate_without_attempts_rejects_strengths(report_db):
@@ -298,6 +330,8 @@ def test_report_validate_without_attempts_rejects_strengths(report_db):
         "actions": [],
     }
     assert report_validate(session, uid, empty, {})["ok"] is True
+    empty["overview"] = "最近测验得了 88 分"
+    assert report_validate(session, uid, empty, {})["ok"] is False
     assert report_validate(session, uid, narrative(), {})["ok"] is False
 
 
@@ -306,3 +340,143 @@ def test_report_evidence_is_limited_to_the_catalog(report_db):
     ok = report_evidence(session, uid, "read_quiz", "quiz:quiz-own")
     assert ok["ok"] is True and "循环边界" in ok["text"]
     assert report_evidence(session, uid, "read_quiz", "quiz:quiz-secret")["ok"] is False
+
+
+def test_report_long_questions_and_changed_versions(report_db):
+    import json
+
+    from app.services.forest_progress_service import quiz_version
+
+    session, uid, _, _ = report_db
+    quiz = session.get(ChapterQuiz, "quiz-own")
+    quiz.questions = [{"question_id": "q1", "prompt": "长题" * 3000}]
+    old = session.get(ChapterQuizAttempt, "own-0")
+    old.quiz_version = "obsolete"
+    old.answers = {"q1": "不应匹配"}
+    newest = session.get(ChapterQuizAttempt, "own-1")
+    newest.quiz_version = quiz_version(quiz.questions)
+    newest.answers = {"q1": "最新作答" + "很长" * 2000}
+    newest.grading_result = {
+        "summary": "独立反馈",
+        "question_results": [
+            {"question_id": "q1", "score": 85, "feedback": "判分依据"}
+        ],
+    }
+    session.commit()
+    detail = report_evidence(session, uid, "read_quiz", "quiz:quiz-own")["text"]
+    assert "最新作答" in detail and "判分依据" in detail and "不应匹配" not in detail
+    parsed = json.loads(detail)
+    assert parsed["questions"][0]["prompt"]["truncated"]
+    assert parsed["attempts"][1]["score"] == 40
+    assert not parsed["attempts"][1]["current_version"]
+
+
+def test_strength_needs_matching_answer_and_graded_feedback(report_db):
+    session, uid, _, _ = report_db
+    assert not report_validate(session, uid, narrative(), {})["ok"]
+    for i in range(2):
+        attempt = session.get(ChapterQuizAttempt, f"own-{i}")
+        attempt.grading_result = {
+            "question_results": [
+                {"question_id": "other", "feedback": "ok", "score": 30}
+            ]
+        }
+    session.commit()
+    details = _quiz_details(session, uid)
+    assert not report_validate(session, uid, narrative(), details)["ok"]
+    draft = narrative()
+    draft["strengths"] = []
+    assert report_validate(session, uid, draft, details)["ok"]
+
+
+def test_numeric_claims_stay_with_one_quiz_and_one_attempt(report_db):
+    session, uid, _, _ = report_db
+    session.add(
+        ChapterQuiz(
+            quiz_id="another",
+            user_uid=uid,
+            course_node_id="year_1_course_1",
+            chapter_id="2",
+        )
+    )
+    session.commit()
+    session.add(
+        ChapterQuizAttempt(
+            attempt_id="new",
+            quiz_id="another",
+            user_uid=uid,
+            score=40,
+            created_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+        )
+    )
+    session.commit()
+    details = _quiz_details(session, uid)
+    draft = narrative()
+    draft["overview"] = "最近测验成绩为 85"
+    assert not report_validate(session, uid, draft, details)["ok"]
+    draft["overview"] = "累计作答 3 次，最近测验得了 40 分。"
+    draft["strengths"][0]["body"] = "首次 40 分，最近得分 85。"
+    draft["actions"][0]["check"] = "完成 5 次练习，目标达到 95 分。"
+    assert report_validate(session, uid, draft, details)["ok"]
+    draft["actions"][0]["body"] = "上次测验考了 85 分。"
+    assert not report_validate(session, uid, draft, details)["ok"]
+    draft["actions"] = []
+    draft["strengths"][0]["evidence_ids"].append("quiz:another")
+    assert not report_validate(session, uid, draft, details)["ok"]
+    draft["strengths"][0]["evidence_ids"] = ["quiz:quiz-own"]
+    draft["strengths"][0]["body"] = "最近得分 40，首次得分 85。"
+    assert not report_validate(session, uid, draft, details)["ok"]
+
+
+def test_report_preview_is_valid_and_continuations_are_revalidated(report_db):
+    import json
+
+    from app.services.forest_progress_service import quiz_version
+
+    session, uid, _, _ = report_db
+    quiz = session.get(ChapterQuiz, "quiz-own")
+    body = '内容"\\\n' * 1800
+    quiz.questions = [{"question_id": f"q{i}", "prompt": body} for i in range(3)]
+    for i in range(3):
+        row = session.get(ChapterQuizAttempt, f"own-{i}")
+        if row is None:
+            row = ChapterQuizAttempt(
+                attempt_id="own-2", quiz_id=quiz.quiz_id, user_uid=uid, score=80
+            )
+            session.add(row)
+        row.quiz_version = quiz_version(quiz.questions)
+        row.answers = {q["question_id"]: body for q in quiz.questions}
+        row.grading_result = {
+            "summary": body,
+            "question_results": [
+                {"question_id": q["question_id"], "feedback": body, "score": 10}
+                for q in quiz.questions
+            ],
+        }
+    session.commit()
+    details = _quiz_details(session, uid)
+    raw = details["quiz:quiz-own"]
+    assert len(raw) <= 7500
+    preview = json.loads(raw)
+    assert len(preview["attempts"]) == 3
+    for record in preview["attempts"]:
+        assert len(record["feedback"]) == len(record["answers"]) == 3
+    start = preview["attempts"][0]["answers"]["q2"]
+    more = report_evidence(
+        session, uid, "read_quiz", "quiz:quiz-own", start["next_cursor"]
+    )
+    part = json.loads(more["text"])
+    assert start["text"] + part["text"] == body[: part["next_offset"]]
+    assert not report_evidence(
+        session, uid, "read_quiz", "quiz:quiz-own", "p0.99999999"
+    )["ok"]
+    assert not report_evidence(
+        session, uid, "read_quiz", "quiz:quiz-secret", start["next_cursor"]
+    )["ok"]
+    assert not report_validate(
+        session, uid, narrative(), {more["detail_id"]: more["text"]}
+    )["ok"]
+    details[more["detail_id"]] = more["text"]
+    assert report_validate(session, uid, narrative(), details)["ok"]
+    details[more["detail_id"]] += "tampered"
+    assert not report_validate(session, uid, narrative(), details)["ok"]

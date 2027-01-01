@@ -28,6 +28,16 @@ _IMAGE_SIGNATURES = {
 }
 
 
+def canonical_identifier(value: str) -> str:
+    trimmed = value.strip()
+    if _PHONE_RE.fullmatch(trimmed):
+        return "".join(trimmed.split())
+    if _EMAIL_RE.fullmatch(trimmed):
+        local, domain = trimmed.rsplit("@", 1)
+        return f"{local}@{domain.lower()}"
+    return trimmed
+
+
 def validate_account_identifier(value: str, *, legacy: bool = False) -> str:
     trimmed = value.strip()
     if _EMAIL_RE.match(trimmed) or (
@@ -52,7 +62,7 @@ def _validate_password_bytes(value: str) -> str:
 
 
 def _validate_class_name_is_not_identifier(identifier: str, class_name: str) -> None:
-    if identifier.strip() == class_name.strip():
+    if canonical_identifier(identifier) == canonical_identifier(class_name):
         raise ValueError("班级不能填写登录标识")
 
 
@@ -98,7 +108,7 @@ class LoginRequest(BaseModel):
     @field_validator("account")
     @classmethod
     def validate_account(cls, v: str) -> str:
-        return validate_account_identifier(v, legacy=True)
+        return canonical_identifier(validate_account_identifier(v, legacy=True))
 
     @field_validator("password")
     @classmethod

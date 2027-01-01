@@ -8,6 +8,7 @@ import {
 	useNavigate,
 } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "../../contexts/AuthContext";
 import { MainLayout } from "./MainLayout";
 
 vi.mock("../ui/Navbar", () => ({ Navbar: () => <nav aria-label="主导航" /> }));
@@ -33,18 +34,20 @@ describe("MainLayout 路由切换", () => {
 			return null;
 		}
 		render(
-			<MemoryRouter initialEntries={["/a"]}>
-				<Capture />
-				<Suspense fallback={<p>加载中</p>}>
-					<Routes>
-						<Route element={<MainLayout />}>
-							<Route path="/a" element={page("页面 A")} />
-							<Route path="/b" element={<LazyB />} />
-							<Route path="/c" element={page("页面 C")} />
-						</Route>
-					</Routes>
-				</Suspense>
-			</MemoryRouter>,
+			<AuthProvider>
+				<MemoryRouter initialEntries={["/a"]}>
+					<Capture />
+					<Suspense fallback={<p>加载中</p>}>
+						<Routes>
+							<Route element={<MainLayout />}>
+								<Route path="/a" element={page("页面 A")} />
+								<Route path="/b" element={<LazyB />} />
+								<Route path="/c" element={page("页面 C")} />
+							</Route>
+						</Routes>
+					</Suspense>
+				</MemoryRouter>
+			</AuthProvider>,
 		);
 		expect(screen.getByRole("heading", { name: "页面 A" })).toBeTruthy();
 

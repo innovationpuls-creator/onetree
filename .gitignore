@@ -5,10 +5,7 @@
 /bin/
 .codex-artifacts
 .gemini
-.github/*
-!.github/workflows/
-.github/workflows/*
-!.github/workflows/production.yml
+.github/*.instruction.md
 .kiro/steering
 .qoder
 .mcp.json
